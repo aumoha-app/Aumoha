@@ -610,6 +610,14 @@ export const fallbackActivities: any[] = [
 ];
 
 async function seedVets() {
+  // Disable automatic demo-vet seeding in production without affecting legitimate users or other collections
+  if (process.env.NODE_ENV === 'production' && process.env.SEED_DEMO_VETS !== 'true') {
+    return;
+  }
+  if (process.env.SEED_DEMO_VETS === 'false') {
+    return;
+  }
+
   try {
     const VetModel = mongoose.models.Vet || mongoose.model('Vet');
     // Ensure any existing profile named "Aditi Shah" is renamed to "John"
@@ -675,7 +683,9 @@ mongoose
   })
   .then(() => {
     console.log('🍃 MongoDB connected successfully');
-    seedVets();
+    if (process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO_VETS === 'true') {
+      seedVets();
+    }
     seedUsers();
     seedActivities();
   })
@@ -2876,8 +2886,8 @@ app.post('/api/appointments', authMiddleware, async (req: Request, res: Response
           experience: 5,
           fee: fee ? Number(fee) : 500,
           bio: 'Certified Practitioner',
-          rating: 5.0,
-          reviewCount: 1,
+          rating: 0,
+          reviewCount: 0,
           isOnline: true,
           isApproved: true,
           availableSlots: []
@@ -3899,7 +3909,7 @@ app.post('/api/admin/users/assign-role', authMiddleware, adminMiddleware, async 
             experience: 4,
             fee: isPetService ? 350 : isExpert ? 450 : 400,
             bio: 'Certified pet service practitioner providing compassionate care.',
-            rating: 5.0,
+            rating: 0,
             reviewCount: 0,
             isOnline: false,
             isApproved: false,
@@ -3923,7 +3933,7 @@ app.post('/api/admin/users/assign-role', authMiddleware, adminMiddleware, async 
             experience: 4,
             fee: isPetService ? 350 : isExpert ? 450 : 400,
             bio: 'Certified pet service practitioner providing compassionate care.',
-            rating: 5.0,
+            rating: 0,
             reviewCount: 0,
             isOnline: false,
             isApproved: false,
@@ -4374,52 +4384,61 @@ app.put('/api/appointments/:id/notes', authMiddleware, async (req: Request, res:
  */
 app.post('/api/vets', authMiddleware, adminMiddleware, async (req: Request, res: Response) => {
   try {
-    const { name, photo, specialisation, category, specialtyTags, experience, fee, bio, isOnline, availableSlots, email, phone, isApproved, location } = req.body;
-    if (!name || !specialisation || !experience || !fee) {
+    const {
+      name,
+      photo,
+      specialisation,
+      category,
+      specialtyTags,
+      registrationNo,
+      qualification,
+      languages,
+      consultationModes,
+      experience,
+      fee,
+      bio,
+      rating,
+      reviewCount,
+      isOnline,
+      availableSlots,
+      email,
+      phone,
+      isApproved,
+      location
+    } = req.body;
+    if (!name || !specialisation || experience === undefined || fee === undefined) {
       return res.status(400).json({ status: 'error', message: 'Missing required parameters' });
     }
 
+    const cleanRegistrationNo = (registrationNo && typeof registrationNo === 'string') ? registrationNo.trim() : '';
+    const cleanQualification = (qualification && typeof qualification === 'string') ? qualification.trim() : '';
+
     if (mongoose.connection.readyState !== 1) {
-      const newVet = {
-        _id: `vet_${Date.now()}`,
-        name,
-        photo: photo || '/sairaj_avatar.png',
-        specialisation,
-        category: category || 'vet',
-        specialtyTags: specialtyTags || [],
-        experience: Number(experience),
-        fee: Number(fee),
-        bio: bio || '',
-        rating: 5.0,
-        reviewCount: 0,
-        isOnline: !!isOnline,
-        isApproved: isApproved !== undefined ? !!isApproved : true,
-        availableSlots: (availableSlots || []).map((s: any, idx: number) => ({
-          _id: `slot_${Date.now()}_${idx}`,
-          date: s.date || 'Today',
-          time: s.time || '10:00 AM',
-          isBooked: false
-        })),
-        email: email || '',
-        phone: phone || '',
-        location: location || '2.1 km away'
-      };
-      fallbackVets.push(newVet);
-      return res.json({ status: 'success', vet: newVet });
+      return res.status(503).json({
+        status: 'error',
+        message: 'Database unavailable. Cannot register veterinarian while disconnected from database.'
+      });
     }
 
-    const newVet = await Vet.create({
+    const vetData: any = {
       name,
       photo: photo || '/sairaj_avatar.png',
       specialisation,
       category: category || 'vet',
       specialtyTags: specialtyTags || [],
+      registrationNo: cleanRegistrationNo,
+      qualification: cleanQualification,
+      languages: languages || ['English', 'Hindi', 'Odia'],
+      consultationModes: consultationModes || ['Video Consultation', 'Chat Consultation', 'In-person Consultation'],
       experience: Number(experience),
       fee: Number(fee),
       bio: bio || '',
+      rating: rating !== undefined ? Number(rating) : 0,
+      reviewCount: reviewCount !== undefined ? Number(reviewCount) : 0,
       isOnline: !!isOnline,
       isApproved: isApproved !== undefined ? !!isApproved : true,
       availableSlots: (availableSlots || []).map((s: any) => ({
+        _id: s._id || new mongoose.Types.ObjectId().toString(),
         date: s.date || 'Today',
         time: s.time || '10:00 AM',
         isBooked: false
@@ -4427,7 +4446,9 @@ app.post('/api/vets', authMiddleware, adminMiddleware, async (req: Request, res:
       email: email || '',
       phone: phone || '',
       location: location || '2.1 km away'
-    });
+    };
+
+    const newVet = await Vet.create(vetData);
 
     return res.json({ status: 'success', vet: newVet });
   } catch (error) {

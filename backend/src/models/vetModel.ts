@@ -42,21 +42,24 @@ const SlotSchema = new Schema({
 
 const VetSchema = new Schema(
   {
-    _id: { type: Schema.Types.Mixed },
+    _id: {
+      type: Schema.Types.Mixed,
+      default: () => new mongoose.Types.ObjectId()
+    },
     name: { type: String, required: true },
     photo: { type: String, default: '' },
     specialisation: { type: String, required: true },
     category: { type: String, default: 'vet' },
     specialtyTags: { type: [String], default: [] },
-    registrationNo: { type: String, default: 'WBV-10432' },
-    qualification: { type: String, default: 'BVSc & AH' },
+    registrationNo: { type: String, default: '' },
+    qualification: { type: String, default: '' },
     languages: { type: [String], default: ['English', 'Hindi', 'Odia'] },
     consultationModes: { type: [String], default: ['Video Consultation', 'Chat Consultation', 'In-person Consultation'] },
     experience: { type: Number, required: true },
     fee: { type: Number, required: true },
     bio: { type: String, default: '' },
-    rating: { type: Number, default: 4.5 },
-    reviewCount: { type: Number, default: 10 },
+    rating: { type: Number, default: 0 },
+    reviewCount: { type: Number, default: 0 },
     isOnline: { type: Boolean, default: false },
     isApproved: { type: Boolean, default: true },
     isRejected: { type: Boolean, default: false },
@@ -67,6 +70,30 @@ const VetSchema = new Schema(
   },
   {
     timestamps: true
+  }
+);
+
+VetSchema.pre(
+  ['find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'deleteOne', 'deleteMany', 'updateOne', 'updateMany', 'countDocuments'],
+  function (this: any) {
+    const filter = this.getFilter?.();
+    if (!filter) return;
+
+    if (typeof filter._id === 'string' && mongoose.Types.ObjectId.isValid(filter._id)) {
+      if (this.options?.upsert) {
+        filter._id = new mongoose.Types.ObjectId(filter._id);
+      } else {
+        filter._id = { $in: [filter._id, new mongoose.Types.ObjectId(filter._id)] };
+      }
+    }
+
+    if (Array.isArray(filter.$or)) {
+      filter.$or.forEach((cond: any) => {
+        if (cond && typeof cond._id === 'string' && mongoose.Types.ObjectId.isValid(cond._id)) {
+          cond._id = { $in: [cond._id, new mongoose.Types.ObjectId(cond._id)] };
+        }
+      });
+    }
   }
 );
 
