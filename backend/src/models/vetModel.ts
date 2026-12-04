@@ -24,6 +24,8 @@ export interface IVet extends Document {
   rating: number;
   reviewCount: number;
   isOnline: boolean;
+  isApproved?: boolean;
+  isRejected?: boolean;
   availableSlots: ISlot[];
   email?: string;
   phone?: string;

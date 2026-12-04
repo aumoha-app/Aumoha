@@ -96,8 +96,14 @@ export default function CartDrawer({
           }
         });
       },
-      onFailure: () => {
+      onFailure: (err) => {
         setIsProcessingPayment(false);
+        setPopupConfig({
+          title: 'Payment Failed',
+          message: err?.description || err?.message || 'Payment could not be completed. Please try again.',
+          type: 'error',
+          confirmText: 'OK'
+        });
       },
       onDismiss: () => {
         setIsProcessingPayment(false);
@@ -163,7 +169,7 @@ Please confirm my order. Thank you!`;
       {/* Drawer panel */}
       <div
         ref={drawerRef}
-        className={`fixed top-0 right-0 z-[9999] h-full max-h-screen w-full sm:max-w-md bg-[#FDFBF7] shadow-2xl flex flex-col overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+        className={`fixed top-0 right-0 z-[9999] h-full max-h-[var(--vvh,100dvh)] w-full sm:max-w-md bg-[#FDFBF7] shadow-2xl flex flex-col overflow-hidden transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
           isOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
         role="dialog"

@@ -5,9 +5,10 @@ export interface EmailOptions {
   to: string;
   subject: string;
   html: string;
+  requireDelivery?: boolean;
 }
 
-export async function sendEmail({ to, subject, html }: EmailOptions): Promise<boolean> {
+export async function sendEmail({ to, subject, html, requireDelivery }: EmailOptions): Promise<boolean> {
   const smtpHost = process.env.SMTP_HOST;
   const smtpPort = process.env.SMTP_PORT;
   const smtpUser = process.env.SMTP_USER;
@@ -136,6 +137,8 @@ export async function sendEmail({ to, subject, html }: EmailOptions): Promise<bo
     });
   }
 
+  if (requireDelivery) return false;
+
   // Fallback logs to standard console log if keys are missing
   console.log(`
 ╔══════════════════════════════════════════════════════════════════════════╗
@@ -151,45 +154,46 @@ export async function sendEmail({ to, subject, html }: EmailOptions): Promise<bo
   return true;
 }
 
-export function generateBookingEmailHtml(appointment: any, mode: 'confirm' | 'reschedule' | 'cancel'): string {
-  const statusLabel = mode === 'confirm' ? 'Confirmed' : mode === 'reschedule' ? 'Rescheduled' : 'Cancelled';
+export function generateBookingEmailHtml(appointment: any, mode: 'confirm' | 'reschedule' | 'cancel', provider = false): string {
+  const statusLabel = mode === 'confirm' ? (appointment.status === 'pending' ? 'Requested' : 'Confirmed') : mode === 'reschedule' ? 'Rescheduled' : 'Cancelled';
+  const escape = (value: unknown) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   return `
     <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #f0ebe1; border-radius: 12px; background-color: #faf6f0;">
       <h2 style="color: #3d5a45; font-family: serif; text-align: center;">Aumoha Vet Consult & Care</h2>
       <hr style="border: 0; border-top: 1px solid #ebe3d5; margin: 20px 0;" />
-      <p style="font-size: 14px; color: #4a4a4a;">Hello Pet Parent,</p>
-      <p style="font-size: 14px; color: #4a4a4a;">Your appointment with <strong>${appointment.vetName}</strong> is <strong>${statusLabel}</strong>.</p>
+      <p style="font-size: 14px; color: #4a4a4a;">${provider ? 'Hello Doctor,' : 'Hello Pet Parent,'}</p>
+      <p style="font-size: 14px; color: #4a4a4a;">The appointment for <strong>${escape(appointment.petName)}</strong> with <strong>${escape(appointment.vetName)}</strong> is <strong>${statusLabel}</strong>.</p>
       
       <div style="background-color: #ffffff; padding: 15px; border-radius: 8px; border: 1px solid #ebe3d5; margin: 20px 0;">
         <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
           <tr>
             <td style="padding: 6px 0; color: #888888; font-weight: bold;">Booking ID:</td>
-            <td style="padding: 6px 0; text-align: right; color: #3d5a45; font-weight: bold;">${appointment.bookingId}</td>
+            <td style="padding: 6px 0; text-align: right; color: #3d5a45; font-weight: bold;">${escape(appointment.bookingId)}</td>
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #888888; font-weight: bold;">Vet:</td>
-            <td style="padding: 6px 0; text-align: right; font-weight: bold;">${appointment.vetName} (${appointment.vetSpecialisation})</td>
+            <td style="padding: 6px 0; text-align: right; font-weight: bold;">${escape(appointment.vetName)} (${escape(appointment.vetSpecialisation)})</td>
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #888888; font-weight: bold;">Date / Time:</td>
-            <td style="padding: 6px 0; text-align: right; font-weight: bold; color: #2e7d32;">${appointment.date} @ ${appointment.time}</td>
+            <td style="padding: 6px 0; text-align: right; font-weight: bold; color: #2e7d32;">${escape(appointment.date)} @ ${escape(appointment.time)}</td>
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #888888; font-weight: bold;">Mode:</td>
-            <td style="padding: 6px 0; text-align: right; font-weight: bold; text-transform: capitalize;">${appointment.mode}</td>
+            <td style="padding: 6px 0; text-align: right; font-weight: bold; text-transform: capitalize;">${escape(appointment.mode)}</td>
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #888888; font-weight: bold;">Pet:</td>
-            <td style="padding: 6px 0; text-align: right; font-weight: bold;">${appointment.petName}</td>
+            <td style="padding: 6px 0; text-align: right; font-weight: bold;">${escape(appointment.petName)}</td>
           </tr>
           <tr>
             <td style="padding: 6px 0; color: #888888; font-weight: bold;">Consultation Fee:</td>
-            <td style="padding: 6px 0; text-align: right; font-weight: bold; color: #e65100;">₹${appointment.fee}</td>
+            <td style="padding: 6px 0; text-align: right; font-weight: bold; color: #e65100;">₹${escape(appointment.fee)}</td>
           </tr>
         </table>
       </div>
       
-      ${appointment.notes ? `<p style="font-size: 13px; color: #666666; font-style: italic;">Notes: ${appointment.notes}</p>` : ''}
+      ${appointment.notes ? `<p style="font-size: 13px; color: #666666; font-style: italic;">Notes: ${escape(appointment.notes)}</p>` : ''}
       
       <p style="font-size: 12px; color: #888888; text-align: center; margin-top: 30px;">
         Need to update or cancel? Open the Aumoha app, navigate to Consult & Care > My Appointments.

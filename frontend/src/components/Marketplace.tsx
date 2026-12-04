@@ -651,7 +651,7 @@ export default function Marketplace({ onOpenAdmin }: MarketplaceProps) {
         >
           <div 
             onClick={(e) => e.stopPropagation()}
-            className="bg-[#FAF8F5] border border-[#D5CEBF] rounded-[32px] max-w-lg w-full p-5 sm:p-7 shadow-2xl relative max-h-[85vh] sm:max-h-[88vh] overflow-y-auto scrollbar-hide flex flex-col gap-5 font-sans my-auto"
+            className="bg-[#FAF8F5] border border-[#D5CEBF] rounded-[32px] max-w-lg w-full p-5 sm:p-7 shadow-2xl relative max-h-[calc(var(--vvh,100dvh)-2rem)] overflow-y-auto scrollbar-hide flex flex-col gap-5 font-sans my-auto"
           >
             
             {/* Modal Header */}

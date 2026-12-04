@@ -20,6 +20,7 @@ export default function OnboardingScreen() {
   const [role, setRole] = useState<'normal' | 'feeder' | 'rescuer' | 'volunteer' | 'paravet' | 'adopter' | ''>('');
   const [isDetectingLocation, setIsDetectingLocation] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const userEditedAddressRef = useRef(false);
 
   useEffect(() => {
     if (!navigator.geolocation) return;
@@ -53,26 +54,26 @@ export default function OnboardingScreen() {
             const data = await res.json();
             clearTimeout(timeoutId);
             setIsDetectingLocation(false);
-            if (data.display_name) {
+            if (data.display_name && !userEditedAddressRef.current) {
               setAddress(`${data.display_name} [${lat.toFixed(6)}, ${lng.toFixed(6)}]`);
-            } else {
+            } else if (!userEditedAddressRef.current) {
               setAddress('');
             }
           } else {
             clearTimeout(timeoutId);
             setIsDetectingLocation(false);
-            setAddress('');
+            if (!userEditedAddressRef.current) setAddress('');
           }
         } catch (err) {
           clearTimeout(timeoutId);
           setIsDetectingLocation(false);
-          setAddress('');
+          if (!userEditedAddressRef.current) setAddress('');
         }
       },
       (error) => {
         clearTimeout(timeoutId);
         setIsDetectingLocation(false);
-        setAddress('');
+        if (!userEditedAddressRef.current) setAddress('');
         console.warn('Geolocation permission denied or failed:', error);
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
@@ -345,13 +346,16 @@ export default function OnboardingScreen() {
           {/* Home Address */}
           <div className="flex flex-col gap-1">
             <label htmlFor="address" className="text-[10px] font-bold text-stone-400 uppercase tracking-wider">
-              Home Address {isDetectingLocation && <span className="text-[9px] text-[#4A5D4E] normal-case font-bold animate-pulse ml-1">(detecting...)</span>}
+              Home Address &amp; PIN Code {isDetectingLocation && <span className="text-[9px] text-[#4A5D4E] normal-case font-bold animate-pulse ml-1">(detecting...)</span>}
             </label>
             <textarea
               id="address"
-              placeholder="e.g. Flat 101, Indiranagar, Bengaluru, KA"
+              placeholder="e.g. Flat 101, Indiranagar, Bengaluru, KA - 560038"
               value={address}
-              onChange={(e) => setAddress(e.target.value)}
+              onChange={(e) => {
+                userEditedAddressRef.current = true;
+                setAddress(e.target.value);
+              }}
               required
               rows={3}
               disabled={isDetectingLocation}

@@ -4,12 +4,11 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { DogIcon, LockIcon } from './icons/PetIcons';
 import { API_BASE } from '../lib/api';
-import { processRazorpayPayment } from '../lib/razorpay';
+import { bookAppointment } from '../lib/bookAppointment';
 import AgoraCallModal from './AgoraCallModal';
 import CallSessionButton from './CallSessionButton';
-import PaymentModal from './PaymentModal';
 import PopupModal, { PopupConfig } from './PopupModal';
-import { getAppointmentDisplayStatus, isAppointmentExpired, isSlotTimePast } from '../lib/appointmentUtils';
+import { getAppointmentDisplayStatus, isAppointmentExpired, bookingDays, isSlotBookingCutoff } from '../lib/appointmentUtils';
 import { Calendar, Clock, Sunrise, Sun, Moon, CheckCircle2, Lock, Check, X, ChevronRight, ChevronLeft } from 'lucide-react';
 
 
@@ -59,7 +58,9 @@ interface Appointment {
   type?: 'vet' | 'expert';
   petName: string;
   petId?: string;
-  status: 'confirmed' | 'pending' | 'cancelled';
+  status: 'confirmed' | 'pending' | 'cancelled' | 'completed' | 'payment_review';
+  isInstant?: boolean;
+  razorpayPaymentId?: string;
   notes?: string;
   medicalDocument?: string;
   prescription?: string;
@@ -73,7 +74,7 @@ interface VetConsultationProps {
 }
 
 export default function VetConsultation({ setActiveTab }: VetConsultationProps) {
-  const { token, user } = useAuth();
+  const { token, user, syncProfile } = useAuth();
   const [popupConfig, setPopupConfig] = useState<PopupConfig | null>(null);
 
   const showPopup = (message: string, type: 'success' | 'error' | 'info' | 'warning' = 'info', title?: string) => {
@@ -98,11 +99,8 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
   const [selectedPetName, setSelectedPetName] = useState('');
   const [newPetInput, setNewPetInput] = useState(false);
   const [customPetName, setCustomPetName] = useState('');
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
-  const [bookingMonth, setBookingMonth] = useState(new Date().getMonth());
-  const [bookingYear, setBookingYear] = useState(new Date().getFullYear());
   const [selectedCalendarDay, setSelectedCalendarDay] = useState<number>(new Date().getDate());
-  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('1:00 PM');
+  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
   // Medical document / Old report upload state
   const [medicalReportBase64, setMedicalReportBase64] = useState<string>('');
   const [medicalReportName, setMedicalReportName] = useState<string>('');
@@ -144,49 +142,22 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
   };
 
   const handleConfirmInstantCallPayment = async () => {
-    if (!matchedInstantDoctor) return;
-    const petName = selectedPetName || 'My Pet';
-
-    processRazorpayPayment({
-      amount: matchedInstantDoctor.fee || 500,
-      description: `Instant Consultation with ${matchedInstantDoctor.name}`,
-      notes: { doctor: matchedInstantDoctor.name, pet: petName, type: 'instant' },
-      prefill: { email: user?.email || '', name: user?.fullName || '' },
-      onSuccess: async (paymentData) => {
-        try {
-          const res = await fetch(`${API_BASE}/instant-consultation/create`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({
-              vetId: matchedInstantDoctor._id,
-              petName,
-              callType: 'video',
-              razorpayPaymentId: paymentData.payment_id,
-              razorpayOrderId: paymentData.order_id,
-              razorpaySignature: (paymentData as any).signature || ''
-            })
-          });
-          const data = await res.json();
-          if (res.ok) {
-            setIsInstantModalOpen(false);
-            setConfirmedAppt(data.appointment);
-            setCurrentView('confirmed');
-            setActiveCallAppt(data.appointment); // Directly launch Agora call modal!
-            fetchAppointments();
-          } else {
-            showPopup(data.message || 'Failed to create instant session', 'error');
-          }
-        } catch (err) {
-          showPopup('Error creating instant session after payment.', 'error');
-        }
-      },
-      onFailure: (err) => {
-        showPopup(err?.message || 'Payment cancelled or declined.', 'error');
-      }
-    });
+    if (!matchedInstantDoctor || bookingBusy || !token) return;
+    setBookingBusy(true);
+    try {
+      const appointment = await bookAppointment(token, {
+        vetId: matchedInstantDoctor._id, slotId: 'instant', date: '', time: '', type: 'instant',
+        petName: selectedPetName || 'My Pet', mode: 'tele-consult'
+      }, false, matchedInstantDoctor.name, { email: user?.email, name: user?.fullName });
+      setIsInstantModalOpen(false);
+      setConfirmedAppt(appointment);
+      setCurrentView('confirmed');
+      if (appointment.status === 'confirmed') setActiveCallAppt(appointment);
+    } catch (err) {
+      showPopup(err instanceof Error ? err.message : 'Unable to create instant consultation.', 'error');
+    } finally {
+      setBookingBusy(false);
+    }
   };
 
 
@@ -222,7 +193,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
   // Active Interactive Drawers/Modals
   const [isReschedulingAppt, setIsReschedulingAppt] = useState<Appointment | null>(null);
-  const [rescheduleSlotId, setRescheduleSlotId] = useState('');
+  const [rescheduleSlot, setRescheduleSlot] = useState<Slot | null>(null);
   const [isAddingNotesAppt, setIsAddingNotesAppt] = useState<Appointment | null>(null);
   const [noteText, setNoteText] = useState('');
 
@@ -429,10 +400,14 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
     }
   }, [token, subTab, currentView]);
 
-  // Setup default pet from user context
+  // Setup default pet from user context without overwriting user's active selection
   useEffect(() => {
     if (user?.pets && user.pets.length > 0) {
-      setSelectedPetName(user.pets[0].name);
+      setSelectedPetName(prev => {
+        if (prev && user.pets!.some((p: any) => p.name === prev)) return prev;
+        return user.pets![0].name;
+      });
+      setNewPetInput(false);
     }
   }, [user]);
 
@@ -540,6 +515,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
   const computedVets = vets.filter(v => {
     const isVet = v.category === 'vet' || !v.category;
     if (!isVet) return false;
+    if (v.isApproved === false || (v as any).isRejected) return false;
 
     const matchesSearch = v.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       v.specialisation.toLowerCase().includes(searchQuery.toLowerCase());
@@ -552,6 +528,8 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
   // Action: Pick Vet & Slot to Start booking
   const handleStartBooking = (vet: Vet, slot?: Slot) => {
     setSelectedVet(vet);
+    slot = slot && !slot.isBooked && !isSlotBookingCutoff(slot.time, slot.date) ? slot : undefined;
+    setSelectedCalendarDay(slot ? Number(slot.date.slice(-2)) : bookingDays()[0].dateNum);
     setSelectedSlot(slot || null);
     setSelectedTimeSlot(slot?.time || '');
     setBookingStep(1);
@@ -569,54 +547,28 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
   };
 
   // Action: Confirm Appointment Book Request
-  const handleConfirmAppointment = async (paymentDetails?: { razorpayPaymentId?: string; razorpayOrderId?: string; razorpaySignature?: string }) => {
-    if (!token || !selectedVet || !selectedSlot) return;
-
-    const petName = newPetInput ? customPetName : selectedPetName;
-    if (!petName.trim()) {
-      showPopup('Please specify the name of your pet.', 'warning');
-      return;
-    }
-
+  const [bookingBusy, setBookingBusy] = useState(false);
+  const handleConfirmAppointment = async (payLater = false) => {
+    if (bookingBusy) return;
+    if (!token) return showPopup('Sign in before booking.', 'warning');
+    if (!selectedVet || !selectedSlot) return showPopup('Select an available slot.', 'warning');
+    setBookingBusy(true);
     try {
-      const res = await fetch(`${API_BASE}/appointments`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          vetId: selectedVet._id,
-          slotId: selectedSlot._id,
-          mode: bookingMode,
-          petName: petName.trim(),
-          medicalDocument: medicalReportBase64,
-          vetName: selectedVet.name,
-          vetSpecialisation: selectedVet.specialisation,
-          vetPhoto: selectedVet.photo,
-          fee: selectedVet.fee,
-          date: selectedSlot.date,
-          time: selectedSlot.time,
-          razorpayPaymentId: paymentDetails?.razorpayPaymentId || '',
-          razorpayOrderId: paymentDetails?.razorpayOrderId || '',
-          razorpaySignature: paymentDetails?.razorpaySignature || ''
-        })
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        setConfirmedAppt(data.appointment);
-        setCurrentView('confirmed');
-        setMedicalReportBase64('');
-        setMedicalReportName('');
-        fetchVets();
-        fetchAppointments();
-      } else {
-        showPopup(data.message || 'Failed to complete booking.', 'error');
-      }
-    } catch (err) {
-      console.error(err);
-      showPopup('Network connection error booking appointment.', 'error');
+      const appointment = await bookAppointment(token, {
+        vetId: selectedVet._id, slotId: selectedSlot._id, date: selectedSlot.date, time: selectedSlot.time,
+        type: 'vet', mode: bookingMode,
+        petName: (newPetInput ? customPetName : selectedPetName).trim(), medicalDocument: medicalReportBase64
+      }, payLater, selectedVet.name, { email: user?.email, name: user?.fullName, contact: user?.phone });
+      setConfirmedAppt(appointment);
+      setCurrentView('confirmed');
+      fetchVets();
+      fetchAppointments();
+      setMedicalReportBase64('');
+      setMedicalReportName('');
+    } catch (error) {
+      showPopup(error instanceof Error ? error.message : 'Unable to confirm appointment.', 'error');
+    } finally {
+      setBookingBusy(false);
     }
   };
 
@@ -662,15 +614,17 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
       if (res.ok) {
         fetchAppointments();
         fetchVets();
+      } else {
+        showPopup((await res.json()).message || 'Appointment update failed.', 'error');
       }
     } catch (err) {
-      console.error(err);
+      showPopup('Connection error updating appointment.', 'error');
     }
   };
 
   // Action: Submit Reschedule Appointment
   const handleSubmitReschedule = async () => {
-    if (!token || !isReschedulingAppt || !rescheduleSlotId) return;
+    if (!token || !isReschedulingAppt || !rescheduleSlot) return;
 
     try {
       const res = await fetch(`${API_BASE}/appointments/${isReschedulingAppt._id}/reschedule`, {
@@ -680,17 +634,19 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
           Authorization: `Bearer ${token}`
         },
         body: JSON.stringify({
-          newSlotId: rescheduleSlotId
+          newSlotId: rescheduleSlot._id, date: rescheduleSlot.date
         })
       });
       if (res.ok) {
         setIsReschedulingAppt(null);
-        setRescheduleSlotId('');
+        setRescheduleSlot(null);
         fetchAppointments();
         fetchVets();
+      } else {
+        showPopup((await res.json()).message || 'Appointment update failed.', 'error');
       }
     } catch (err) {
-      console.error(err);
+      showPopup('Connection error updating appointment.', 'error');
     }
   };
 
@@ -724,18 +680,26 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
   // Admin Vet Actions
   const handleSaveVet = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !vetFormName || !vetFormExp || !vetFormFee) return;
+    if (!token) {
+      showPopup('Please sign in to save vet profiles.', 'warning');
+      return;
+    }
+    if (!vetFormName.trim() || !vetFormEmail.trim() || vetFormExp === '' || vetFormFee === '') {
+      showPopup('Please fill in Name, Provider Email, Experience, and Consultation Fee.', 'warning');
+      return;
+    }
 
     const body = {
-      name: vetFormName,
-      specialisation: vetFormSpecialty,
+      name: vetFormName.trim(),
+      specialisation: vetFormSpecialty.trim() || 'General Practice',
       category: vetFormCategory,
-      email: vetFormEmail,
-      phone: vetFormPhone,
+      email: vetFormEmail.trim(),
+      phone: vetFormPhone.trim(),
       experience: Number(vetFormExp),
       fee: Number(vetFormFee),
       bio: vetFormBio,
       isOnline: vetFormOnline,
+      isApproved: isEditingVet ? isEditingVet.isApproved !== false : true,
       availableSlots: vetFormSlots
     };
 
@@ -757,12 +721,14 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
         setIsEditingVet(null);
         resetVetForm();
         fetchVets();
+        showPopup(isEditingVet ? 'Vet profile updated.' : 'Vet profile created.', 'success');
       } else {
         const d = await res.json();
         showPopup(d.message || 'Action failed.', 'error');
       }
     } catch (err) {
       console.error(err);
+      showPopup('Network error saving vet profile.', 'error');
     }
   };
 
@@ -1070,40 +1036,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
         {/* 5. VET DOCTOR CARDS (EXACT BLUEPRINT MATCH) */}
         {currentView === 'home' && subTab !== 'admin' && (
           <div className="flex flex-col gap-4 sm:gap-5 w-full select-none">
-            {(computedVets.length > 0 ? computedVets : [
-              {
-                _id: 'vet-1',
-                name: 'Dr. Rohit Nanda',
-                specialisation: 'Dermatology & Oncology',
-                experience: 12,
-                fee: 600,
-                bio: 'Gentle healing. For a longer, healthier life.',
-                rating: 4.6,
-                reviewCount: 96,
-                photo: '/warden-1.png',
-                availableSlots: [
-                  { _id: 's1', date: 'Today', time: '10:00 AM', isBooked: false },
-                  { _id: 's2', date: 'Today', time: '1:00 PM', isBooked: false },
-                  { _id: 's3', date: 'Today', time: '3:00 PM', isBooked: false }
-                ]
-              },
-              {
-                _id: 'vet-2',
-                name: 'Dr. Ananya Patra',
-                specialisation: 'Small Animal & Surgery',
-                experience: 8,
-                fee: 400,
-                bio: 'Compassion in every consultation.',
-                rating: 4.8,
-                reviewCount: 128,
-                photo: '/warden-2.png',
-                availableSlots: [
-                  { _id: 's4', date: 'Today', time: '9:00 AM', isBooked: false },
-                  { _id: 's5', date: 'Today', time: '11:00 AM', isBooked: false },
-                  { _id: 's6', date: 'Today', time: '4:00 PM', isBooked: false }
-                ]
-              }
-            ]).map((vet: any, vetIndex: number) => (
+            {computedVets.map((vet: any, vetIndex: number) => (
               <div
                 key={vet._id || vetIndex}
                 className="bg-[#F5F2EC] border border-[#E7E0D3] rounded-2xl sm:rounded-[28px] overflow-hidden shadow-2xs flex flex-col"
@@ -1157,13 +1090,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                   <button
                     type="button"
                     onClick={() => {
-                      const defaultSlot = vet.availableSlots?.[0] || {
-                        _id: `slot_${new Date().getDate()}`,
-                        date: `Today`,
-                        time: '10:00 AM',
-                        isBooked: false
-                      };
-                      handleStartBooking(vet, defaultSlot);
+                      handleStartBooking(vet);
                     }}
                     className="px-4 py-2 bg-[#2D4536] hover:bg-[#1E2E24] active:scale-95 text-white font-extrabold text-xs sm:text-sm rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
                   >
@@ -1293,7 +1220,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                       {/* View all slots triggers calendar date & time picker modal */}
                       <button
                         type="button"
-                        onClick={() => setIsViewingAllSlotsVet(vet)}
+                        onClick={() => { setIsViewingAllSlotsVet(vet); setSelectedTimeSlot(''); setSelectedCalendarDay(bookingDays()[0].dateNum); }}
                         className="text-[9px] font-extrabold text-terracotta hover:underline cursor-pointer"
                       >
                         View all slots ›
@@ -1301,9 +1228,9 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                     </div>
 
                     <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-hide">
-                      {vet.availableSlots && vet.availableSlots.filter(s => !s.isBooked).slice(0, 4).map((slot, index) => (
+                      {vet.availableSlots && vet.availableSlots.filter(s => !s.isBooked && !isSlotBookingCutoff(s.time, s.date)).slice(0, 4).map((slot, index) => (
                         <button
-                          key={slot._id}
+                          key={slot._id + slot.date}
                           onClick={() => handleStartBooking(vet, slot)}
                           className="px-3.5 py-2 border border-[#F0EBE1] bg-[#FCFAF7] hover:bg-white text-charcoal rounded-xl text-[10px] font-bold text-center transition-all shrink-0 active:scale-95 flex flex-col gap-0.5 min-w-[70px]"
                         >
@@ -1311,7 +1238,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                           <span>{slot.time}</span>
                         </button>
                       ))}
-                      {(!vet.availableSlots || vet.availableSlots.filter(s => !s.isBooked).length === 0) && (
+                      {(!vet.availableSlots || vet.availableSlots.filter(s => !s.isBooked && !isSlotBookingCutoff(s.time, s.date)).length === 0) && (
                         <span className="text-[9.5px] text-stone-400 font-semibold italic py-1 pl-1">No slots available. Contact clinic for schedules.</span>
                       )}
                     </div>
@@ -1323,7 +1250,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
         )}
 
         {/* ==================== SCREEN 3: MULTI-STEP CONFIRM BOOKING FLOW ==================== */}
-        {currentView === 'confirm' && selectedVet && selectedSlot && (
+        {currentView === 'confirm' && selectedVet && (
           <div id="booking-step-container" className="flex flex-col gap-5 w-full animate-fadeIn select-none">
 
             {/* STEPPER PROGRESS HEADER BAR */}
@@ -1643,18 +1570,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                     </label>
                     <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar scrollbar-none">
                       {(() => {
-                        const dates = [];
-                        const today = new Date();
-                        for (let i = 0; i < 7; i++) {
-                          const d = new Date(today);
-                          d.setDate(today.getDate() + i);
-                          const dayName = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()];
-                          const mName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
-                          const dateNum = d.getDate();
-                          const dateStr = `${mName} ${dateNum}`;
-                          dates.push({ label: dayName, dateStr, dateNum });
-                        }
-                        return dates.map((item, idx) => {
+                        return bookingDays().map((item, idx) => {
                           const isSelected = selectedCalendarDay === item.dateNum || (idx === 0 && !selectedCalendarDay);
                           return (
                             <button
@@ -1663,6 +1579,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                               onClick={() => {
                                 setSelectedCalendarDay(item.dateNum);
                                 setSelectedTimeSlot('');
+                                setSelectedSlot(null);
                               }}
                               className={`py-2.5 px-4 rounded-2xl text-xs font-bold transition-all shrink-0 flex flex-col items-center min-w-[85px] cursor-pointer ${
                                 isSelected
@@ -1708,22 +1625,10 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                       };
 
                       const doctorAvailableSlots = selectedVet?.availableSlots || [];
-                      const todayNum = new Date().getDate();
-                      const selectedDayVal = selectedCalendarDay || todayNum;
-
-                      const dateMatchedSlots = doctorAvailableSlots.filter((s: any) => {
-                        if (!s.date) return true;
-                        const dLower = s.date.toLowerCase();
-                        if (selectedDayVal === todayNum && dLower.includes('today')) return true;
-                        if (selectedDayVal === todayNum + 1 && dLower.includes('tomorrow')) return true;
-                        if (s.date.includes(String(selectedDayVal))) return true;
-                        return false;
-                      });
-
-                      const activeSlots = dateMatchedSlots.length > 0 ? dateMatchedSlots : doctorAvailableSlots;
-                      const openedTimes = Array.from(new Set(activeSlots.map((s: any) => s.time)))
-                        .filter(Boolean)
-                        .filter(t => !isSlotTimePast(t, selectedDayVal));
+                      const days = bookingDays();
+                      const selectedDate = (days.find(d => d.dateNum === selectedCalendarDay) || days[0]).iso;
+                      const activeSlots = doctorAvailableSlots.filter(s => s.date === selectedDate && !isSlotBookingCutoff(s.time, s.date));
+                      const openedTimes = Array.from(new Set(activeSlots.map(s => s.time)));
 
                       const morningTimes = openedTimes.filter(t => parseTimeToMinutes(t) < 720);
                       const afternoonTimes = openedTimes.filter(t => {
@@ -1739,16 +1644,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
                       const handleChooseSlotTime = (t: string) => {
                         setSelectedTimeSlot(t);
-                        const dayVal = selectedCalendarDay || new Date().getDate();
-                        const mName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][bookingMonth];
-                        if (selectedVet) {
-                          setSelectedSlot({
-                            _id: `slot_${dayVal}_${t}`,
-                            date: `${mName} ${dayVal}`,
-                            time: t,
-                            isBooked: false
-                          });
-                        }
+                        setSelectedSlot(activeSlots.find(s => s.time === t && !s.isBooked) || null);
                       };
 
                       const renderSlotGroup = (title: string, times: string[], IconComp: any) => {
@@ -1827,16 +1723,16 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                   </button>
                   <button
                     type="button"
-                    disabled={!selectedTimeSlot}
+                    disabled={!selectedSlot || !selectedTimeSlot}
                     onClick={() => setBookingStep(3)}
                     className={`px-7 py-3 text-xs sm:text-sm font-extrabold rounded-full transition-all flex items-center gap-2 ${
-                      selectedTimeSlot
+                      selectedSlot && selectedTimeSlot
                         ? 'bg-[#2D4536] hover:bg-[#1E2E24] active:scale-[0.98] text-white cursor-pointer shadow-sm'
                         : 'bg-stone-200 text-stone-400 cursor-not-allowed border border-stone-300 opacity-60'
                     }`}
                   >
                     <span>Next</span>
-                    <ChevronRight className={`w-4 h-4 ${selectedTimeSlot ? 'text-white' : 'text-stone-400'}`} />
+                    <ChevronRight className={`w-4 h-4 ${selectedSlot && selectedTimeSlot ? 'text-white' : 'text-stone-400'}`} />
                   </button>
                 </div>
               </div>
@@ -1858,7 +1754,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                     <div className="flex justify-between items-center py-3">
                       <span className="text-xs sm:text-sm font-medium text-stone-400">Scheduled Date & Time</span>
                       <span className="font-extrabold text-[#0D7855] text-xs sm:text-sm">
-                        {selectedSlot.date} • {selectedSlot.time}
+                        {selectedSlot?.date} • {selectedSlot?.time}
                       </span>
                     </div>
 
@@ -1900,28 +1796,8 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                 {/* Action Buttons */}
                   <div className="flex flex-col gap-2.5 mt-1">
                     <button
-                      onClick={() => {
-                        if (!selectedVet || !selectedSlot) return;
-                        const petName = newPetInput ? customPetName : (selectedPetName || user?.pets?.[0]?.name);
-                        processRazorpayPayment({
-                          amount: selectedVet.fee,
-                          receipt: `receipt_vet_${Date.now()}`,
-                          name: `Vet Consultation - ${selectedVet.name}`,
-                          description: `Consultation fee for ${petName}`,
-                          prefill: {
-                            name: user?.fullName || '',
-                            email: user?.email || '',
-                            contact: user?.phone || '',
-                          },
-                          onSuccess: (paymentResp: any) => {
-                            handleConfirmAppointment({
-                              razorpayPaymentId: paymentResp?.razorpay_payment_id,
-                              razorpayOrderId: paymentResp?.razorpay_order_id,
-                              razorpaySignature: paymentResp?.razorpay_signature
-                            });
-                          }
-                        });
-                      }}
+                      disabled={bookingBusy}
+                      onClick={() => handleConfirmAppointment()}
                       className="w-full py-3.5 bg-[#2D4536] hover:bg-[#1E2E24] active:scale-[0.98] text-white text-xs sm:text-sm md:text-base font-extrabold rounded-full shadow-sm hover:shadow-md transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <span>Proceed to Pay ₹{selectedVet.fee}</span>
@@ -1936,7 +1812,8 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                         ← Back
                       </button>
                       <button
-                        onClick={() => handleConfirmAppointment()}
+                        disabled={bookingBusy}
+                        onClick={() => handleConfirmAppointment(true)}
                         className="flex-1 py-2.5 px-4 bg-white border border-[#DCD5C7] hover:bg-[#FAF8F5] active:scale-[0.98] text-[#1C1A17] text-xs sm:text-sm font-bold rounded-full shadow-2xs transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                       >
                         Confirm Booking (Pay Later)
@@ -1971,9 +1848,9 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
             </div>
 
             <div>
-              <h2 className="font-serif font-extrabold text-xl text-[#2D4536]">Booking Confirmed!</h2>
+              <h2 className="font-serif font-extrabold text-xl text-[#2D4536]">{confirmedAppt.status === 'pending' ? 'Consultation requested' : 'Booking confirmed'}</h2>
               <p className="text-[10px] text-stone-500 font-semibold mt-1 max-w-[280px] mx-auto">
-                Your appointment request is scheduled. A confirmation email has been dispatched.
+                {confirmedAppt.status === 'pending' ? 'Waiting for your doctor to accept.' : 'Your appointment is saved in My Appointments.'}
               </p>
             </div>
 
@@ -2004,7 +1881,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
             {/* Action CTAs */}
             <div className="flex flex-col gap-2.5 w-full mt-2">
-              {confirmedAppt.mode === 'tele-consult' && (
+              {['confirmed', 'pending'].includes(confirmedAppt.status) && confirmedAppt.mode === 'tele-consult' && (
                 <CallSessionButton
                   appointment={confirmedAppt}
                   onJoinCall={(appt) => setActiveCallAppt(appt)}
@@ -2095,6 +1972,9 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                       </div>
                     </div>
 
+                    {appt.status === 'payment_review' && (
+                      <p className="text-xs text-amber-800">Payment received after the slot was reassigned. Contact support with reference {appt.razorpayPaymentId}.</p>
+                    )}
                     {/* Metadata Row with High Quality SVGs */}
                     <div className="flex flex-col md:flex-row gap-3 md:items-center pl-1 bg-[#FCFAF7] border border-[#F0EBE1] rounded-xl p-2.5 text-[10px] text-stone-600 font-semibold">
                       <div className="flex items-center gap-1.5">
@@ -2227,14 +2107,15 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                           </div>
                         );
                       }
-                      if (appt.status !== 'cancelled') {
+                      if (appt.status !== 'cancelled' && appt.status !== 'completed') {
                         return (
-                          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-stone-100">
+                          <div className={`grid ${appt.isInstant ? 'grid-cols-2' : 'grid-cols-3'} gap-2.5 pt-2 border-t border-stone-100`}>
+                            {!appt.isInstant && (
                             <button
                               type="button"
                               onClick={() => {
                                 setIsReschedulingAppt(appt);
-                                const originalVet = vets.find(v => v.name === appt.vetName);
+                                const originalVet = vets.find(v => v._id === appt.vetId || v.name === appt.vetName);
                                 if (originalVet) {
                                   setSelectedVet(originalVet);
                                 }
@@ -2247,6 +2128,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                               </svg>
                               Reschedule
                             </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -2277,7 +2159,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                       }
                       return null;
                     })()}
-                    {appt.status === 'confirmed' && appt.mode === 'tele-consult' && !isAppointmentExpired(appt) && (
+                    {['confirmed', 'pending'].includes(appt.status) && appt.mode === 'tele-consult' && !isAppointmentExpired(appt) && (
                       <CallSessionButton
                         appointment={appt}
                         onJoinCall={(a) => setActiveCallAppt(a)}
@@ -2294,89 +2176,101 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
         {/* ==================== ACTION MODAL: RESCHEDULE SLOT PICKER ==================== */}
         {isReschedulingAppt && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[2000] flex items-end md:items-center justify-center px-4 transition-all">
-            <div className="bg-white rounded-t-3xl md:rounded-3xl p-5 w-full max-w-sm flex flex-col gap-4 shadow-xl border border-warmBeige">
-              <div className="flex justify-between items-center pb-2 border-b border-stone-100">
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[3000] flex items-end sm:items-center justify-center px-3 sm:px-4 pt-3 pb-[max(0.75rem,var(--kb-inset,0px))] transition-all">
+            <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-sm flex flex-col shadow-xl border border-warmBeige max-h-[calc(var(--vvh,100dvh)-1.5rem)] overflow-hidden">
+              <div className="flex justify-between items-center px-5 py-4 border-b border-stone-100 shrink-0">
                 <h3 className="text-xs font-extrabold text-stone-500 uppercase">Reschedule Appointment</h3>
                 <button
-                  onClick={() => { setIsReschedulingAppt(null); setSelectedVet(null); setRescheduleSlotId(''); }}
-                  className="text-stone-400 hover:text-stone-600 font-extrabold text-xs"
+                  type="button"
+                  onClick={() => { setIsReschedulingAppt(null); setSelectedVet(null); setRescheduleSlot(null); }}
+                  className="text-stone-400 hover:text-stone-600 font-extrabold text-xs p-1 cursor-pointer"
                 >
                   ✕
                 </button>
               </div>
 
-              <div className="text-xs text-stone-500 font-semibold leading-relaxed">
-                Pick a new available slot for <strong>{isReschedulingAppt.vetName}</strong>:
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-4 overscroll-contain">
+                <div className="text-xs text-stone-500 font-semibold leading-relaxed">
+                  Pick a new available slot for <strong>{isReschedulingAppt.vetName}</strong>:
+                </div>
+
+                {selectedVet && selectedVet.availableSlots ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    {selectedVet.availableSlots.filter(s => !s.isBooked && !isSlotBookingCutoff(s.time, s.date)).map(slot => (
+                      <button
+                        key={slot._id + slot.date}
+                        type="button"
+                        onClick={() => setRescheduleSlot(slot)}
+                        className={`p-2.5 border rounded-xl text-[10px] font-bold text-center transition-all active:scale-95 ${rescheduleSlot?._id === slot._id && rescheduleSlot.date === slot.date
+                            ? 'bg-terracotta border-terracotta text-white shadow-sm'
+                            : 'bg-white border-[#F0EBE1] text-stone-600 hover:border-stone-300'
+                          }`}
+                      >
+                        <div>{slot.date}</div>
+                        <div className="text-[8px] opacity-75 mt-0.5">{slot.time}</div>
+                      </button>
+                    ))}
+                    {selectedVet.availableSlots.filter(s => !s.isBooked && !isSlotBookingCutoff(s.time, s.date)).length === 0 && (
+                      <span className="text-[10px] text-stone-400 font-semibold italic col-span-2">No other slots are currently available.</span>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-[10px] text-stone-400 font-semibold italic">Retrieving vet schedules...</span>
+                )}
               </div>
 
-              {selectedVet && selectedVet.availableSlots ? (
-                <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto pb-1">
-                  {selectedVet.availableSlots.filter(s => !s.isBooked).map(slot => (
-                    <button
-                      key={slot._id}
-                      type="button"
-                      onClick={() => setRescheduleSlotId(slot._id)}
-                      className={`p-2.5 border rounded-xl text-[10px] font-bold text-center transition-all active:scale-95 ${rescheduleSlotId === slot._id
-                          ? 'bg-terracotta border-terracotta text-white shadow-sm'
-                          : 'bg-white border-[#F0EBE1] text-stone-600 hover:border-stone-300'
-                        }`}
-                    >
-                      <div>{slot.date}</div>
-                      <div className="text-[8px] opacity-75 mt-0.5">{slot.time}</div>
-                    </button>
-                  ))}
-                  {selectedVet.availableSlots.filter(s => !s.isBooked).length === 0 && (
-                    <span className="text-[10px] text-stone-400 font-semibold italic col-span-2">No other slots are currently available.</span>
-                  )}
-                </div>
-              ) : (
-                <span className="text-[10px] text-stone-400 font-semibold italic">Retrieving vet schedules...</span>
-              )}
-
-              <button
-                onClick={handleSubmitReschedule}
-                disabled={!rescheduleSlotId}
-                className="w-full py-3 bg-terracotta hover:bg-[#c2502f] disabled:bg-stone-300 disabled:cursor-not-allowed text-white text-xs font-extrabold rounded-2xl shadow-sm transition-all"
-              >
-                Update Rescheduled Slot
-              </button>
+              <div className="px-5 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSubmitReschedule}
+                  disabled={!rescheduleSlot}
+                  className="w-full py-3 bg-terracotta hover:bg-[#c2502f] disabled:bg-stone-300 disabled:cursor-not-allowed text-white text-xs font-extrabold rounded-2xl shadow-sm transition-all cursor-pointer"
+                >
+                  Update Rescheduled Slot
+                </button>
+              </div>
             </div>
           </div>
         )}
 
         {/* ==================== ACTION MODAL: ADD / EDIT NOTES ==================== */}
         {isAddingNotesAppt && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[2000] flex items-end md:items-center justify-center px-4 transition-all">
-            <div className="bg-white rounded-t-3xl md:rounded-3xl p-5 w-full max-w-sm flex flex-col gap-4 shadow-xl border border-warmBeige">
-              <div className="flex justify-between items-center pb-2 border-b border-stone-100">
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[3000] flex items-end sm:items-center justify-center px-3 sm:px-4 pt-3 pb-[max(0.75rem,var(--kb-inset,0px))] transition-all">
+            <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-sm flex flex-col shadow-xl border border-warmBeige max-h-[calc(var(--vvh,100dvh)-1.5rem)] overflow-hidden">
+              <div className="flex justify-between items-center px-5 py-4 border-b border-stone-100 shrink-0">
                 <h3 className="text-xs font-extrabold text-stone-500 uppercase">Consultation Notes</h3>
                 <button
+                  type="button"
                   onClick={() => { setIsAddingNotesAppt(null); setNoteText(''); }}
-                  className="text-stone-400 hover:text-stone-600 font-extrabold text-xs"
+                  className="text-stone-400 hover:text-stone-600 font-extrabold text-xs p-1 cursor-pointer"
                 >
                   ✕
                 </button>
               </div>
 
-              <div className="text-xs text-stone-500 font-semibold">
-                Add symptoms, medical history, or details for <strong>{isAddingNotesAppt.vetName}</strong>:
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-3 overscroll-contain">
+                <div className="text-xs text-stone-500 font-semibold">
+                  Add symptoms, medical history, or details for <strong>{isAddingNotesAppt.vetName}</strong>:
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={noteText}
+                  onChange={(e) => setNoteText(e.target.value)}
+                  placeholder="e.g. Needs a rabies booster shot. Experiencing mild skin rash since 2 days..."
+                  className="w-full bg-[#FCFAF7] border border-[#F0EBE1] rounded-2xl p-3 text-xs font-semibold focus:outline-none focus:border-terracotta/40"
+                />
               </div>
 
-              <textarea
-                rows={4}
-                value={noteText}
-                onChange={(e) => setNoteText(e.target.value)}
-                placeholder="e.g. Needs a rabies booster shot. Experiencing mild skin rash since 2 days..."
-                className="w-full bg-[#FCFAF7] border border-[#F0EBE1] rounded-2xl p-3 text-xs font-semibold focus:outline-none focus:border-terracotta/40"
-              />
-
-              <button
-                onClick={handleSubmitNotes}
-                className="w-full py-3 bg-terracotta hover:bg-[#c2502f] text-white text-xs font-extrabold rounded-2xl shadow-sm transition-all"
-              >
-                Save Consultation Notes
-              </button>
+              <div className="px-5 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSubmitNotes}
+                  className="w-full py-3 bg-terracotta hover:bg-[#c2502f] text-white text-xs font-extrabold rounded-2xl shadow-sm transition-all cursor-pointer"
+                >
+                  Save Consultation Notes
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -2478,23 +2372,23 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
                 {/* ADD/EDIT VET FORM MODAL */}
                 {isAddingVet && (
-                  <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[2000] flex items-end md:items-center justify-center px-4 transition-all">
+                  <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[3000] flex items-end sm:items-center justify-center px-3 sm:px-4 pt-3 pb-[max(0.75rem,var(--kb-inset,0px))] transition-all">
                     <form
                       onSubmit={handleSaveVet}
-                      className="bg-white rounded-t-3xl md:rounded-3xl p-5 w-full max-w-md flex flex-col gap-4 shadow-xl border border-warmBeige max-h-[85vh] overflow-y-auto"
+                      className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-md flex flex-col shadow-xl border border-warmBeige max-h-[calc(var(--vvh,100dvh)-1.5rem)] overflow-hidden"
                     >
-                      <div className="flex justify-between items-center pb-2 border-b border-stone-100">
+                      <div className="flex justify-between items-center px-5 py-4 border-b border-stone-100 shrink-0">
                         <h3 className="text-xs font-extrabold text-stone-500 uppercase">{isEditingVet ? 'Edit Doctor Profile' : 'Add Doctor Profile'}</h3>
                         <button
                           type="button"
                           onClick={() => { setIsAddingVet(false); setIsEditingVet(null); resetVetForm(); }}
-                          className="text-stone-400 hover:text-stone-600 font-extrabold text-xs"
+                          className="text-stone-400 hover:text-stone-600 font-extrabold text-xs p-1 cursor-pointer"
                         >
                           ✕
                         </button>
                       </div>
 
-                      <div className="flex flex-col gap-3">
+                      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-3 overscroll-contain">
                         <div>
                           <label className="text-[9px] font-extrabold text-stone-400 uppercase tracking-wider block mb-1">Vet Full Name</label>
                           <input
@@ -2507,7 +2401,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                           />
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
                           <div>
                             <label className="text-[9px] font-extrabold text-stone-400 uppercase tracking-wider block mb-1">Category / Role</label>
                             <select
@@ -2541,11 +2435,12 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
                           <div>
-                            <label className="text-[9px] font-extrabold text-stone-400 uppercase tracking-wider block mb-1">Email Address</label>
+                            <label className="text-[9px] font-extrabold text-stone-400 uppercase tracking-wider block mb-1">Email Address *</label>
                             <input
                               type="email"
+                              required
                               placeholder="doctor@aumoha.com"
                               value={vetFormEmail}
                               onChange={(e) => setVetFormEmail(e.target.value)}
@@ -2570,6 +2465,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                             <input
                               type="number"
                               required
+                              min="0"
                               placeholder="8"
                               value={vetFormExp}
                               onChange={(e) => setVetFormExp(e.target.value)}
@@ -2581,6 +2477,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                             <input
                               type="number"
                               required
+                              min="1"
                               placeholder="400"
                               value={vetFormFee}
                               onChange={(e) => setVetFormFee(e.target.value)}
@@ -2617,7 +2514,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                             <button
                               type="button"
                               onClick={() => setVetFormSlots([...vetFormSlots, { date: 'Today', time: '10:00 AM' }])}
-                              className="text-[9px] font-extrabold text-emerald-600 hover:underline"
+                              className="text-[9px] font-extrabold text-emerald-600 hover:underline cursor-pointer"
                             >
                               + Add Time Slot
                             </button>
@@ -2655,7 +2552,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                                     updated.splice(idx, 1);
                                     setVetFormSlots(updated);
                                   }}
-                                  className="text-rose-500 font-bold text-xs px-1"
+                                  className="text-rose-500 font-bold text-xs px-1 cursor-pointer"
                                 >
                                   ✕
                                 </button>
@@ -2665,12 +2562,14 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                         </div>
                       </div>
 
-                      <button
-                        type="submit"
-                        className="w-full py-3 bg-terracotta hover:bg-[#c2502f] text-white text-xs font-extrabold rounded-2xl shadow-sm transition-all"
-                      >
-                        {isEditingVet ? 'Save Changes' : 'Create Vet Profile'}
-                      </button>
+                      <div className="px-5 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
+                        <button
+                          type="submit"
+                          className="w-full py-3 bg-terracotta hover:bg-[#c2502f] text-white text-xs font-extrabold rounded-2xl shadow-sm transition-all cursor-pointer"
+                        >
+                          {isEditingVet ? 'Save Changes' : 'Create Vet Profile'}
+                        </button>
+                      </div>
                     </form>
                   </div>
                 )}
@@ -2691,8 +2590,8 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
         {/* INSTANT CALL MATCHED DOCTOR MODAL */}
         {isInstantModalOpen && matchedInstantDoctor && (
-          <div className="fixed inset-0 z-[3000] bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-white rounded-3xl max-w-md w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 animate-in fade-in zoom-in duration-200">
+          <div className="fixed inset-0 z-[3000] bg-[#1C1A17]/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4 pb-[max(0.75rem,var(--kb-inset,0px))]">
+            <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full border border-[#F0EBE1] shadow-2xl p-5 sm:p-6 flex flex-col gap-4 max-h-[calc(var(--vvh,100dvh)-1.5rem)] overflow-y-auto animate-in fade-in zoom-in duration-200">
               <div className="flex items-center justify-between border-b border-stone-100 pb-3">
                 <div className="flex items-center gap-2.5">
                   <div className="w-7 h-7 rounded-lg bg-[#2D4536]/10 flex items-center justify-center shrink-0">
@@ -2723,7 +2622,7 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
               <div className="flex items-center gap-3 mt-1">
                 <button onClick={() => setIsInstantModalOpen(false)} className="flex-1 py-3 bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold rounded-2xl text-xs transition-colors cursor-pointer">Cancel</button>
-                <button onClick={handleConfirmInstantCallPayment} className="flex-1 py-3 px-3 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-extrabold rounded-2xl text-xs shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap">
+                <button disabled={bookingBusy} onClick={handleConfirmInstantCallPayment} className="flex-1 py-3 px-3 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-extrabold rounded-2xl text-xs shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap">
                   <span>Pay ₹{matchedInstantDoctor.fee} & Connect</span>
                   <svg className="w-3.5 h-3.5 fill-current text-white shrink-0" viewBox="0 0 24 24">
                     <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
@@ -2737,32 +2636,27 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
         {/* MATCHING PROFILE PET MODAL FOR BOOKING FLOW */}
 
         {isPetModalOpen && (
-          <div className="fixed inset-0 z-[3000] bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-white rounded-3xl max-w-md w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 animate-in fade-in zoom-in duration-200">
-              <header className="flex justify-between items-start">
+          <div className="fixed inset-0 z-[3000] bg-[#1C1A17]/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))]">
+            <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full border border-[#F0EBE1] shadow-2xl flex flex-col max-h-[calc(var(--vvh,100dvh)-1rem)] overflow-hidden animate-in fade-in zoom-in duration-200">
+              <header className="flex justify-between items-start px-5 pt-5 pb-3 border-b border-stone-100 shrink-0">
                 <div>
-                  <h3 className="font-serif text-xl text-[#1C1A17] font-normal tracking-tight">Add New Pet</h3>
+                  <h3 className="font-serif text-lg sm:text-xl text-[#1C1A17] font-normal tracking-tight">Add New Pet</h3>
                   <p className="text-[10px] text-stone-400 font-medium mt-0.5">Introduce a new member of your pet family</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsPetModalOpen(false)}
-                  className="p-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-400 hover:text-stone-600 transition-colors cursor-pointer flex items-center justify-center"
+                  className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-400 hover:text-stone-600 transition-colors cursor-pointer flex items-center justify-center"
                 >
                   ✕
                 </button>
               </header>
 
-              {petError && (
-                <div className="bg-[#FDEDEC] border border-[#F5C2C2] text-[#C0392B] rounded-xl px-4 py-2.5 text-[10px] font-semibold">
-                  {petError}
-                </div>
-              )}
-
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!petForm.name.trim() || !petForm.type) {
+                  const trimmedName = petForm.name.trim();
+                  if (!trimmedName || !petForm.type) {
                     setPetError('Name and Pet Type are required.');
                     return;
                   }
@@ -2775,15 +2669,18 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                         'Content-Type': 'application/json',
                         Authorization: `Bearer ${token}`
                       },
-                      body: JSON.stringify(petForm)
+                      body: JSON.stringify({ ...petForm, name: trimmedName })
                     });
                     if (res.ok) {
-                      await fetch(`${API_BASE}/auth/me`, {
-                        headers: { Authorization: `Bearer ${token}` }
-                      });
-                      setSelectedPetName(petForm.name);
+                      const data = await res.json();
+                      if (data?.user) {
+                        await syncProfile(data.user);
+                      } else {
+                        await syncProfile();
+                      }
+                      setSelectedPetName(trimmedName);
+                      setNewPetInput(false);
                       setIsPetModalOpen(false);
-                      window.location.reload(); // Quick refresh to sync auth context
                     } else {
                       const err = await res.json();
                       setPetError(err.message || 'Failed to save pet details.');
@@ -2794,98 +2691,106 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                     setIsPetSaving(false);
                   }
                 }}
-                className="flex flex-col gap-4 text-left"
+                className="flex flex-col flex-1 min-h-0 overflow-hidden text-left"
               >
-                {/* Name & Type Grid */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Name *</label>
-                    <input
-                      type="text"
-                      value={petForm.name}
-                      onChange={(e) => setPetForm(prev => ({ ...prev, name: e.target.value }))}
-                      required
-                      placeholder="e.g. Max"
-                      className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Type *</label>
-                    <select
-                      value={petForm.type}
-                      onChange={(e) => setPetForm(prev => ({ ...prev, type: e.target.value }))}
-                      required
-                      className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
-                    >
-                      <option value="Dog">Dog</option>
-                      <option value="Cat">Cat</option>
-                      <option value="Bird">Bird</option>
-                      <option value="Fish">Fish</option>
-                      <option value="Rabbit">Rabbit</option>
-                      <option value="Reptile">Reptile</option>
-                      <option value="Other">Other</option>
-                    </select>
-                  </div>
-                </div>
+                <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-3.5 overscroll-contain">
+                  {petError && (
+                    <div className="bg-[#FDEDEC] border border-[#F5C2C2] text-[#C0392B] rounded-xl px-4 py-2.5 text-[10px] font-semibold">
+                      {petError}
+                    </div>
+                  )}
 
-                {/* Breed & Age Grid */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Breed</label>
-                    <input
-                      type="text"
-                      value={petForm.breed}
-                      onChange={(e) => setPetForm(prev => ({ ...prev, breed: e.target.value }))}
-                      placeholder="e.g. Beagle"
-                      className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Age (Years)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder="e.g. 3"
-                      value={petForm.age === undefined ? '' : petForm.age}
-                      onChange={(e) => setPetForm(prev => ({ ...prev, age: e.target.value === '' ? undefined : Number(e.target.value) }))}
-                      className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
-                    />
-                  </div>
-                </div>
-
-                {/* Gender radio */}
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Gender</span>
-                  <div className="grid grid-cols-3 gap-2">
-                    {['male', 'female', 'unknown'].map((g) => (
-                      <button
-                        key={g}
-                        type="button"
-                        onClick={() => setPetForm(prev => ({ ...prev, gender: g as any }))}
-                        className={`py-2 px-3 text-xs font-semibold rounded-xl border text-center transition-all capitalize ${petForm.gender === g
-                            ? 'border-[#2D4536] bg-[#2D4536] text-white'
-                            : 'border-stone-200 bg-white text-stone-500 hover:bg-stone-50'
-                          }`}
+                  {/* Name & Type Grid */}
+                  <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Name *</label>
+                      <input
+                        type="text"
+                        value={petForm.name}
+                        onChange={(e) => setPetForm(prev => ({ ...prev, name: e.target.value }))}
+                        required
+                        placeholder="e.g. Max"
+                        className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Type *</label>
+                      <select
+                        value={petForm.type}
+                        onChange={(e) => setPetForm(prev => ({ ...prev, type: e.target.value }))}
+                        required
+                        className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
                       >
-                        {g}
-                      </button>
-                    ))}
+                        <option value="Dog">Dog</option>
+                        <option value="Cat">Cat</option>
+                        <option value="Bird">Bird</option>
+                        <option value="Fish">Fish</option>
+                        <option value="Rabbit">Rabbit</option>
+                        <option value="Reptile">Reptile</option>
+                        <option value="Other">Other</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Breed & Age Grid */}
+                  <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Breed</label>
+                      <input
+                        type="text"
+                        value={petForm.breed}
+                        onChange={(e) => setPetForm(prev => ({ ...prev, breed: e.target.value }))}
+                        placeholder="e.g. Beagle"
+                        className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Age (Years)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 3"
+                        value={petForm.age === undefined ? '' : petForm.age}
+                        onChange={(e) => setPetForm(prev => ({ ...prev, age: e.target.value === '' ? undefined : Number(e.target.value) }))}
+                        className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Gender radio */}
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Gender</span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {['male', 'female', 'unknown'].map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setPetForm(prev => ({ ...prev, gender: g as any }))}
+                          className={`py-2 px-3 text-xs font-semibold rounded-xl border text-center transition-all capitalize ${petForm.gender === g
+                              ? 'border-[#2D4536] bg-[#2D4536] text-white'
+                              : 'border-stone-200 bg-white text-stone-500 hover:bg-stone-50'
+                            }`}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
                 {/* Submit Action */}
-                <div className="flex justify-end gap-2.5 mt-2">
+                <div className="flex justify-end gap-2.5 px-5 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
                   <button
                     type="button"
                     onClick={() => setIsPetModalOpen(false)}
-                    className="px-4 py-2 text-xs font-bold rounded-xl border border-stone-200 bg-white text-stone-500 cursor-pointer"
+                    className="px-4 py-2.5 text-xs font-bold rounded-xl border border-stone-200 bg-white text-stone-500 cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={isPetSaving}
-                    className="px-5 py-2 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-bold text-xs rounded-xl transition-all cursor-pointer"
+                    className="px-5 py-2.5 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-bold text-xs rounded-xl transition-all cursor-pointer"
                   >
                     {isPetSaving ? 'Saving...' : 'Add Pet'}
                   </button>
@@ -2897,28 +2802,30 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
         {/* VIEW ALL AVAILABLE SLOTS & SHOWTIME PICKER MODAL (BOOK MY SHOW STYLE) */}
         {isViewingAllSlotsVet && (
-          <div className="fixed inset-0 bg-[#1C1A17]/65 backdrop-blur-md z-[2000] flex items-center justify-center p-4 transition-all animate-fadeIn pb-24 sm:pb-32">
-            <div className="bg-[#FAF8F5] border border-[#EFEAE2] w-full max-w-xl rounded-[28px] shadow-2xl p-6 flex flex-col gap-5 max-h-[90vh] overflow-y-auto">
+          <div className="fixed inset-0 bg-[#1C1A17]/65 backdrop-blur-md z-[3000] flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))] transition-all animate-fadeIn">
+            <div className="bg-[#FAF8F5] border border-[#EFEAE2] w-full max-w-xl rounded-t-[28px] sm:rounded-[28px] shadow-2xl flex flex-col max-h-[calc(var(--vvh,100dvh)-1rem)] overflow-hidden">
 
               {/* Modal Header */}
-              <div className="flex justify-between items-center pb-3 border-b border-[#E8E2D8]">
-                <div className="flex items-center gap-3">
+              <div className="flex justify-between items-center px-5 py-4 border-b border-[#E8E2D8] shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-2xl bg-[#2D4536]/10 text-[#2D4536] flex items-center justify-center shrink-0">
                     <Calendar className="w-5 h-5 text-[#2D4536]" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <h3 className="font-serif text-base font-bold text-[#1C1A17]">Select Date & Time</h3>
-                    <p className="text-xs text-stone-500 font-medium mt-0.5">Doctor: <strong className="text-[#2D4536]">{isViewingAllSlotsVet.name}</strong> • Fee: ₹{isViewingAllSlotsVet.fee}</p>
+                    <p className="text-xs text-stone-500 font-medium mt-0.5 truncate">Doctor: <strong className="text-[#2D4536]">{isViewingAllSlotsVet.name}</strong> • Fee: ₹{isViewingAllSlotsVet.fee}</p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsViewingAllSlotsVet(null)}
-                  className="w-8 h-8 rounded-full bg-stone-200/70 hover:bg-stone-300 text-stone-600 font-bold text-xs flex items-center justify-center transition-all cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-stone-200/70 hover:bg-stone-300 text-stone-600 font-bold text-xs flex items-center justify-center transition-all cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-4 overscroll-contain">
 
               {/* 1. HORIZONTAL DATE RIBBON (BOOKMYSHOW DATES STRIP) */}
               <div className="flex flex-col gap-2">
@@ -2928,24 +2835,13 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                 </label>
                 <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar scrollbar-none">
                   {(() => {
-                    const dates = [];
-                    const today = new Date();
-                    for (let i = 0; i < 7; i++) {
-                      const d = new Date(today);
-                      d.setDate(today.getDate() + i);
-                      const dayName = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()];
-                      const mName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
-                      const dateNum = d.getDate();
-                      const dateStr = `${mName} ${dateNum}`;
-                      dates.push({ label: dayName, dateStr, dateNum });
-                    }
-                    return dates.map((item, idx) => {
+                    return bookingDays().map((item, idx) => {
                       const isSelected = selectedCalendarDay === item.dateNum || (idx === 0 && !selectedCalendarDay);
                       return (
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => setSelectedCalendarDay(item.dateNum)}
+                          onClick={() => { setSelectedCalendarDay(item.dateNum); setSelectedTimeSlot(''); }}
                           className={`py-2.5 px-4 rounded-2xl text-xs font-bold transition-all shrink-0 flex flex-col items-center min-w-[85px] cursor-pointer ${
                             isSelected
                               ? 'bg-[#2D4536] text-white shadow-sm border border-[#2D4536]'
@@ -2990,22 +2886,10 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                   };
 
                   const doctorAvailableSlots = isViewingAllSlotsVet?.availableSlots || [];
-                  const todayNum = new Date().getDate();
-                  const selectedDayVal = selectedCalendarDay || todayNum;
-
-                  const dateMatchedSlots = doctorAvailableSlots.filter((s: any) => {
-                    if (!s.date) return true;
-                    const dLower = s.date.toLowerCase();
-                    if (selectedDayVal === todayNum && dLower.includes('today')) return true;
-                    if (selectedDayVal === todayNum + 1 && dLower.includes('tomorrow')) return true;
-                    if (s.date.includes(String(selectedDayVal))) return true;
-                    return false;
-                  });
-
-                  const activeSlots = dateMatchedSlots.length > 0 ? dateMatchedSlots : doctorAvailableSlots;
-                  const openedTimes = Array.from(new Set(activeSlots.map((s: any) => s.time)))
-                    .filter(Boolean)
-                    .filter(t => !isSlotTimePast(t, selectedDayVal));
+                  const days = bookingDays();
+                      const selectedDate = (days.find(d => d.dateNum === selectedCalendarDay) || days[0]).iso;
+                      const activeSlots = doctorAvailableSlots.filter(s => s.date === selectedDate && !isSlotBookingCutoff(s.time, s.date));
+                      const openedTimes = Array.from(new Set(activeSlots.map(s => s.time)));
 
                   const morningTimes = openedTimes.filter(t => parseTimeToMinutes(t) < 720);
                   const afternoonTimes = openedTimes.filter(t => {
@@ -3082,8 +2966,10 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                 })()}
               </div>
 
+              </div>
+
               {/* Confirm Action Button */}
-              <div className="pt-2 flex gap-3">
+              <div className="px-5 py-3.5 border-t border-[#E8E2D8] bg-[#FAF8F5] flex gap-3 shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsViewingAllSlotsVet(null)}
@@ -3093,15 +2979,11 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
                 </button>
                 <button
                   type="button"
+                  disabled={!selectedTimeSlot}
                   onClick={() => {
-                    const mName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][bookingMonth];
-                    const dayVal = selectedCalendarDay || new Date().getDate();
-                    const chosenSlot = {
-                      _id: `slot_${dayVal}_${selectedTimeSlot}`,
-                      date: `${mName} ${dayVal}`,
-                      time: selectedTimeSlot,
-                      isBooked: false
-                    };
+                    const date = bookingDays().find(d => d.dateNum === selectedCalendarDay)?.iso;
+                    const chosenSlot = isViewingAllSlotsVet.availableSlots.find(s => s.date === date && s.time === selectedTimeSlot && !s.isBooked && !isSlotBookingCutoff(s.time, s.date));
+                    if (!chosenSlot) return;
                     handleStartBooking(isViewingAllSlotsVet, chosenSlot);
                     setIsViewingAllSlotsVet(null);
                   }}
@@ -3119,8 +3001,8 @@ export default function VetConsultation({ setActiveTab }: VetConsultationProps) 
 
       {/* RICH DOCTOR PROFILE / ABOUT DOCTOR MODAL - ALIGNED TO VET CARE FOREST GREEN THEME */}
       {viewingDoctorDetail && (
-        <div className="fixed inset-0 z-[2000] bg-black/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto animate-fadeIn select-none pb-24 sm:pb-32">
-          <div className="bg-[#FAF9F6] border border-[#DCE6DE] rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl p-5 sm:p-7 text-[#1C1A17] font-sans relative my-auto animate-scaleUp max-h-[90vh] flex flex-col">
+        <div className="fixed inset-0 z-[3000] bg-black/65 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-6 pb-[max(0px,var(--kb-inset,0px))] animate-fadeIn select-none">
+          <div className="bg-[#FAF9F6] border border-[#DCE6DE] rounded-t-3xl sm:rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl p-5 sm:p-7 text-[#1C1A17] font-sans relative animate-scaleUp max-h-[calc(var(--vvh,100dvh)-1rem)] flex flex-col">
             
             {/* Top Header Row with Back Button & Close Icon */}
             <div className="flex items-center justify-between pb-3 border-b border-[#E2ECE4] shrink-0">

@@ -2,6 +2,11 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --vvh: 100dvh;
+  --kb-inset: 0px;
+}
+
 @layer base {
   body {
     @apply bg-cream text-charcoal min-h-screen selection:bg-terracottaGlow relative font-sans font-medium text-[#111827];

@@ -1242,8 +1242,8 @@ export default function EmergencyDispatch({
 
       {/* Custom Confirmation Dialog Modal */}
       {isConfirmOpen && confirmConfig && (
-        <div className="fixed inset-0 z-50 bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-sm w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 animate-in fade-in zoom-in duration-200">
+        <div className="fixed inset-0 z-[3100] bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-sm w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 max-h-[calc(var(--vvh,100dvh)-2rem)] overflow-y-auto animate-in fade-in zoom-in duration-200">
             <div className="flex flex-col gap-1 text-center select-none">
               <h4 className="font-serif text-lg text-[#1C1A17] font-semibold">{confirmConfig.title}</h4>
               <p className="text-xs text-stone-400 font-medium leading-relaxed mt-1">{confirmConfig.message}</p>

@@ -7,7 +7,7 @@ import { API_BASE } from '../lib/api';
 import CallSessionButton from './CallSessionButton';
 import AgoraCallModal from './AgoraCallModal';
 import PopupModal, { PopupConfig } from './PopupModal';
-import { getAppointmentDisplayStatus, isAppointmentExpired } from '../lib/appointmentUtils';
+import { bookingDays, getAppointmentDisplayStatus, isAppointmentExpired } from '../lib/appointmentUtils';
 
 interface Slot {
   _id?: string;
@@ -21,6 +21,7 @@ interface Appointment {
   _id: string;
   bookingId: string;
   userEmail: string;
+  slotId?: string;
   petName: string;
   date: string;
   time: string;
@@ -203,8 +204,8 @@ export default function ProviderDashboard() {
         setAppointments(appts);
 
         // Compute active summary metrics connected to live bookings
-        const activeAppts = appts.filter(a => a.status !== 'cancelled');
-        const confirmed = activeAppts.length;
+        const activeAppts = appts.filter(a => ['confirmed', 'completed', 'pending'].includes(a.status));
+        const confirmed = appts.filter(a => a.status === 'confirmed').length;
         const upcoming = appts.filter(a => a.status === 'confirmed' && !isAppointmentExpired(a)).length;
         const totalEarnings = activeAppts.reduce((sum, a) => sum + (Number(a.fee) || Number(provider?.fee) || 500), 0);
         setSummary({
@@ -271,16 +272,16 @@ export default function ProviderDashboard() {
   useEffect(() => {
     if (token) {
       fetchProviderData();
-      const pollInterval = setInterval(() => {
-        if (provider?._id) {
-          fetchAppointments(provider._id);
-        }
-      }, 8000);
-      return () => clearInterval(pollInterval);
     } else {
       setIsLoading(false);
     }
   }, [token, activeTab]);
+
+  useEffect(() => {
+    if (!token || !provider?._id) return;
+    const timer = setInterval(() => fetchAppointments(provider._id), 8000);
+    return () => clearInterval(timer);
+  }, [token, provider?._id]);
 
   const toggleOnlineStatus = async () => {
     if (!provider) return;
@@ -648,7 +649,7 @@ export default function ProviderDashboard() {
 
             {/* PENDING INSTANT CONSULTATION NOTIFICATION BANNER */}
             {(() => {
-              const pendingInstant = appointments.find(a => (a.status === 'pending' || (a as any).isInstant) && a.status !== 'cancelled' && a.status !== 'completed');
+              const pendingInstant = appointments.find(a => a.status === 'pending' && (a as any).isInstant);
               if (!pendingInstant) return null;
               return (
                 <div className="w-full bg-gradient-to-r from-[#2D4536] via-[#1E2E24] to-[#121E17] text-white p-5 rounded-3xl shadow-xl border-2 border-emerald-400 animate-pulse flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -765,6 +766,8 @@ export default function ProviderDashboard() {
                         <button
                           onClick={() => {
                             setSelectedApptForPrescription(nextAppt);
+                            setPrescriptionNotesText(nextAppt.prescriptionNotes || '');
+                            setPrescriptionPhotoBase64(nextAppt.prescription || '');
                             setActiveTab('appointments');
                           }}
                           className="w-full py-2.5 sm:py-3 bg-white hover:bg-[#F5F2EC] border border-[#D5CEBF] text-[#1C1A17] font-extrabold text-xs rounded-xl transition-all cursor-pointer shadow-2xs flex items-center justify-center gap-2"
@@ -782,6 +785,8 @@ export default function ProviderDashboard() {
                               setActiveCallAppt(nextAppt);
                             } else {
                               setSelectedApptForPrescription(nextAppt);
+                              setPrescriptionNotesText(nextAppt.prescriptionNotes || '');
+                              setPrescriptionPhotoBase64(nextAppt.prescription || '');
                             }
                           }}
                           className="w-full py-2.5 sm:py-3 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-extrabold text-xs sm:text-sm rounded-xl shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-98"
@@ -1347,21 +1352,26 @@ export default function ProviderDashboard() {
                 {slots.length === 0 ? (
                   <p className="col-span-full text-xs text-stone-400 italic text-center py-6">No time slots created yet. Use the daily schedule generator above to create slots.</p>
                 ) : (
-                  slots.map((s, idx) => (
+                  slots.map((s, idx) => {
+                    const label = s.date.toLowerCase();
+                    const dates = bookingDays().filter(d => label === 'daily' || d.label.toLowerCase() === label).map(d => d.iso);
+                    const booked = s.isBooked || appointments.some(a => a.slotId === s._id
+                      && ['pending', 'confirmed'].includes(a.status) && (a.date === s.date || dates.includes(a.date)));
+                    return (
                     <div
                       key={s._id || idx}
                       className={`p-3 rounded-2xl border text-center relative group transition-all ${
-                        s.isBooked
+                        booked
                           ? 'bg-rose-50 border-rose-200 text-rose-700'
                           : 'bg-[#FCFAF7] border-stone-200 text-charcoal hover:border-terracotta'
                       }`}
                     >
-                      <span className="block text-xs font-black mt-0.5">{s.time}</span>
-                      <span className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase mt-1 ${s.isBooked ? 'bg-rose-200 text-rose-800' : 'bg-emerald-100 text-emerald-700'}`}>
-                        {s.isBooked ? 'Booked' : 'Free'}
+                      <span className="block text-xs font-black mt-0.5">{s.date} · {s.time}</span>
+                      <span className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase mt-1 ${booked ? 'bg-rose-200 text-rose-800' : 'bg-emerald-100 text-emerald-700'}`}>
+                        {booked ? 'Booked' : 'Free'}
                       </span>
 
-                      {!s.isBooked && (
+                      {!booked && (
                         <button
                           onClick={() => handleRemoveSlot(idx)}
                           className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-stone-700 hover:bg-rose-600 text-white rounded-full text-[10px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all shadow-sm"
@@ -1370,7 +1380,8 @@ export default function ProviderDashboard() {
                         </button>
                       )}
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -1526,12 +1537,14 @@ export default function ProviderDashboard() {
 
       {/* E-PRESCRIPTION MODAL */}
       {selectedApptForPrescription && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl border border-warmBeige animate-scaleIn">
-            <h3 className="text-base font-extrabold text-charcoal mb-1">Issue E-Prescription</h3>
-            <p className="text-xs text-stone-500 font-medium mb-4">Patient: {selectedApptForPrescription.petName} ({selectedApptForPrescription.bookingId})</p>
+        <div className="fixed inset-0 z-[3000] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))]">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-lg w-full shadow-2xl border border-warmBeige animate-scaleIn max-h-[calc(var(--vvh,100dvh)-1rem)] flex flex-col overflow-hidden">
+            <div className="px-6 pt-5 pb-3 border-b border-stone-100 shrink-0">
+              <h3 className="text-base font-extrabold text-charcoal mb-0.5">Issue E-Prescription</h3>
+              <p className="text-xs text-stone-500 font-medium">Patient: {selectedApptForPrescription.petName} ({selectedApptForPrescription.bookingId})</p>
+            </div>
 
-            <div className="space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-4 overscroll-contain">
               <div>
                 <label className="block text-xs font-extrabold text-stone-600 uppercase mb-1">Prescription Notes / Advice</label>
                 <textarea
@@ -1565,22 +1578,22 @@ export default function ProviderDashboard() {
                   <img src={prescriptionPhotoBase64} alt="Prescription Preview" className="max-h-32 rounded-xl border object-contain mx-auto" />
                 </div>
               )}
+            </div>
 
-              <div className="flex gap-3 pt-2">
-                <button
-                  onClick={handleSavePrescription}
-                  disabled={isSavingPrescription}
-                  className="flex-1 py-3 bg-terracotta hover:bg-[#c2502f] text-white text-xs font-extrabold rounded-2xl transition-all shadow-md"
-                >
-                  {isSavingPrescription ? 'Saving...' : 'Send Prescription'}
-                </button>
-                <button
-                  onClick={() => setSelectedApptForPrescription(null)}
-                  className="px-5 py-3 bg-stone-100 hover:bg-stone-200 text-stone-600 text-xs font-extrabold rounded-2xl transition-all"
-                >
-                  Cancel
-                </button>
-              </div>
+            <div className="flex gap-3 px-6 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
+              <button
+                onClick={handleSavePrescription}
+                disabled={isSavingPrescription}
+                className="flex-1 py-3 bg-terracotta hover:bg-[#c2502f] text-white text-xs font-extrabold rounded-2xl transition-all shadow-md cursor-pointer"
+              >
+                {isSavingPrescription ? 'Saving...' : 'Send Prescription'}
+              </button>
+              <button
+                onClick={() => setSelectedApptForPrescription(null)}
+                className="px-5 py-3 bg-white border border-stone-200 hover:bg-stone-100 text-stone-600 text-xs font-extrabold rounded-2xl transition-all cursor-pointer"
+              >
+                Cancel
+              </button>
             </div>
           </div>
         </div>

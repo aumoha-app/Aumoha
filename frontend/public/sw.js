@@ -42,6 +42,8 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
+  if (/^\/api\/(appointments|vets|provider\/me)(\/|$)/.test(url.pathname)) return;
+
   // Exclude Next.js dev server files and HMR streams to prevent rendering/reloading hangs in development
   if (url.pathname.startsWith('/_next') || url.pathname.startsWith('/api') || url.pathname.includes('webpack-hmr')) {
     return;

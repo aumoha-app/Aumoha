@@ -4,12 +4,11 @@ import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE } from '../lib/api';
-import { processRazorpayPayment } from '../lib/razorpay';
+import { bookAppointment } from '../lib/bookAppointment';
 import AgoraCallModal from './AgoraCallModal';
 import CallSessionButton from './CallSessionButton';
-import PaymentModal from './PaymentModal';
 import PopupModal, { PopupConfig } from './PopupModal';
-import { isSlotTimePast } from '../lib/appointmentUtils';
+import { bookingDays, isSlotBookingCutoff } from '../lib/appointmentUtils';
 import { Calendar, Clock, Sunrise, Sun, Moon, CheckCircle2, Lock, Check, X, ChevronRight, ChevronLeft } from 'lucide-react';
 
 
@@ -294,7 +293,7 @@ export default function ExpertSupport({ setActiveTab }: ExpertSupportProps) {
   const [concernText, setConcernText] = useState('');
   const [selectedSlot, setSelectedSlot] = useState<Slot | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>('Today');
-  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('10:00 AM');
+  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
   const [timeToggle, setTimeToggle] = useState<'Morning' | 'Afternoon' | 'Evening'>('Morning');
   const [selectedPetName, setSelectedPetName] = useState('');
   const [newPetInput, setNewPetInput] = useState(false);
@@ -343,48 +342,22 @@ export default function ExpertSupport({ setActiveTab }: ExpertSupportProps) {
   };
 
   const handleConfirmInstantCallPayment = async () => {
-    if (!matchedInstantDoctor) return;
-    const petName = selectedPetName || 'My Pet';
-
-    processRazorpayPayment({
-      amount: matchedInstantDoctor.fee || 500,
-      description: `Instant Consultation with ${matchedInstantDoctor.name}`,
-      notes: { doctor: matchedInstantDoctor.name, pet: petName, type: 'instant' },
-      prefill: { email: user?.email || '', name: user?.fullName || '' },
-      onSuccess: async (paymentData) => {
-        try {
-          const res = await fetch(`${API_BASE}/instant-consultation/create`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({
-              vetId: matchedInstantDoctor._id,
-              petName,
-              callType: 'video',
-              razorpayPaymentId: paymentData.payment_id,
-              razorpayOrderId: paymentData.order_id,
-              razorpaySignature: (paymentData as any).signature || ''
-            })
-          });
-          const data = await res.json();
-          if (res.ok) {
-            setIsInstantModalOpen(false);
-            setConfirmedAppt(data.appointment);
-            setCurrentView('confirmed');
-            setActiveCallAppt(data.appointment); // Directly launch Agora call modal!
-          } else {
-            showPopup(data.message || 'Failed to create instant session', 'error');
-          }
-        } catch (err) {
-          showPopup('Error creating instant session after payment.', 'error');
-        }
-      },
-      onFailure: (err) => {
-        showPopup(err?.message || 'Payment cancelled or declined.', 'error');
-      }
-    });
+    if (!matchedInstantDoctor || bookingBusy || !token) return;
+    setBookingBusy(true);
+    try {
+      const appointment = await bookAppointment(token, {
+        vetId: matchedInstantDoctor._id, slotId: 'instant', date: '', time: '', type: 'instant',
+        petName: selectedPetName || 'My Pet', mode: 'tele-consult'
+      }, false, matchedInstantDoctor.name, { email: user?.email, name: user?.fullName });
+      setIsInstantModalOpen(false);
+      setConfirmedAppt(appointment);
+      setCurrentView('confirmed');
+      if (appointment.status === 'confirmed') setActiveCallAppt(appointment);
+    } catch (err) {
+      showPopup(err instanceof Error ? err.message : 'Unable to create instant consultation.', 'error');
+    } finally {
+      setBookingBusy(false);
+    }
   };
 
   // Add Pet modal states mimicking profile pet management
@@ -472,201 +445,6 @@ export default function ExpertSupport({ setActiveTab }: ExpertSupportProps) {
     }
   }, [token]);
 
-const DEFAULT_MOCK_EXPERTS: Expert[] = [
-  {
-    _id: 'exp_physio_1',
-    name: 'Dr. Ananya Sharma, PT',
-    photo: '/expert_physiotherapist.png',
-    specialisation: 'Canine Hydrotherapy & Post-Op Rehab',
-    category: 'Physiotherapist',
-    specialtyTags: ['Mobility', 'Joint Therapy', 'Hydrotherapy', 'Post-Op Recovery'],
-    experience: 8,
-    fee: 800,
-    bio: 'Specialist in canine post-surgical rehabilitation, hydrotherapy, and joint mobility enhancement for senior companions.',
-    rating: 4.9,
-    reviewCount: 142,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's1', date: 'Today', time: '10:00 AM', isBooked: false },
-      { _id: 's2', date: 'Today', time: '03:00 PM', isBooked: false },
-      { _id: 's3', date: 'Tomorrow', time: '11:00 AM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_physio_2',
-    name: 'Dr. Rohan Verma',
-    photo: '/expert_rehab.png',
-    specialisation: 'Senior Pet Comfort & Ortho Massage',
-    category: 'Physiotherapist',
-    specialtyTags: ['Senior Comfort', 'Ortho Massage', 'Injury Recovery'],
-    experience: 6,
-    fee: 750,
-    bio: 'Certified animal physical therapist focusing on arthritis management, spinal care, and pain-relief therapeutic massage.',
-    rating: 4.8,
-    reviewCount: 98,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's4', date: 'Today', time: '02:00 PM', isBooked: false },
-      { _id: 's5', date: 'Tomorrow', time: '10:00 AM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_nutri_1',
-    name: 'Dr. Kavita Menon',
-    photo: '/expert_nutritionist.png',
-    specialisation: 'Clinical Pet Dietitian & BARF Specialist',
-    category: 'Nutritionist',
-    specialtyTags: ['Raw BARF Diets', 'Weight Loss', 'Allergy Management'],
-    experience: 9,
-    fee: 700,
-    bio: 'Formulates custom home-cooked and raw meal plans for dogs and cats suffering from food allergies and chronic kidney conditions.',
-    rating: 4.9,
-    reviewCount: 215,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's6', date: 'Today', time: '11:00 AM', isBooked: false },
-      { _id: 's7', date: 'Tomorrow', time: '04:00 PM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_behav_1',
-    name: 'Vikramaditya Roy',
-    photo: '/expert_animal_behaviourist.png',
-    specialisation: 'Canine Behaviour Modification & Anxiety',
-    category: 'Animal Behaviourist',
-    specialtyTags: ['Aggression', 'Separation Anxiety', 'Phobias', 'Fear Desensitization'],
-    experience: 11,
-    fee: 900,
-    bio: 'Positive-reinforcement animal psychologist specializing in severe aggression, rescue dog trauma, and reactivity.',
-    rating: 4.9,
-    reviewCount: 310,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's8', date: 'Today', time: '05:00 PM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_behav_2',
-    name: 'Dr. Shalini Deshmukh',
-    photo: '/expert_behaviourist.png',
-    specialisation: 'Desensitization & Confidence Building',
-    category: 'Behaviourist',
-    specialtyTags: ['Fear Desensitization', 'Socialization', 'Hyperactivity'],
-    experience: 9,
-    fee: 850,
-    bio: 'Specialist in fear desensitization, sound phobias, and feline/canine anxiety reduction through reward-based therapy.',
-    rating: 4.8,
-    reviewCount: 175,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's8b', date: 'Today', time: '02:00 PM', isBooked: false },
-      { _id: 's8c', date: 'Tomorrow', time: '11:00 AM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_well_1',
-    name: 'Dr. Aarav Patel',
-    photo: '/expert_wellness.png',
-    specialisation: 'Senior Care Guidance & Palliative Therapy',
-    category: 'Wellness & Palliative',
-    specialtyTags: ['Hospice Setup', 'Pain Relief', 'Senior Wellness'],
-    experience: 12,
-    fee: 780,
-    bio: 'Compassionate senior pet care specialist focused on pain management, hospice setup, and quality-of-life optimization.',
-    rating: 4.9,
-    reviewCount: 210,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's8d', date: 'Today', time: '04:00 PM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_trainer_1',
-    name: 'Rajesh Nair',
-    photo: '/expert_trainer.png',
-    specialisation: 'Obedience Foundation & Puppy Manners',
-    category: 'Trainer',
-    specialtyTags: ['Puppy Training', 'Basic Obedience', 'Leash Pulling'],
-    experience: 7,
-    fee: 650,
-    bio: 'Professional obedience coach focusing on positive leash work, recall, potty training, and trick learning.',
-    rating: 4.8,
-    reviewCount: 180,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's9', date: 'Tomorrow', time: '09:00 AM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_homeo_1',
-    name: 'Dr. Meera Iyer',
-    photo: '/expert_homeopathy.png',
-    specialisation: 'Holistic Veterinary Medicine & Herbal Care',
-    category: 'Homeopathy Vet',
-    specialtyTags: ['Chronic Issues', 'Herbal Treatment', 'Holistic Wellness'],
-    experience: 12,
-    fee: 750,
-    bio: 'Gentle, natural homeopathic remedies for chronic skin issues, immune support, and age-related vitality.',
-    rating: 4.9,
-    reviewCount: 165,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's10', date: 'Today', time: '12:00 PM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_rehab_1',
-    name: 'Dr. Sameer Joshi',
-    photo: '/expert_rehab.png',
-    specialisation: 'Post-Surgery & Joint Recovery',
-    category: 'Rehab Specialist',
-    specialtyTags: ['Joint Therapy', 'Laser Therapy', 'Post-Surgery Recovery'],
-    experience: 10,
-    fee: 850,
-    bio: 'Specialized laser therapy and muscle rebuilding for pets recovering from cruciate ligament and spinal surgeries.',
-    rating: 4.9,
-    reviewCount: 125,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's11', date: 'Tomorrow', time: '03:00 PM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_athome_1',
-    name: 'Pooja Hegde, RVT',
-    photo: '/expert_athome.png',
-    specialisation: 'At-Home Nursing & Geriatric Care',
-    category: 'At-Home Support',
-    specialtyTags: ['Medication Assist', 'Basic Nursing', 'Elderly Care'],
-    experience: 5,
-    fee: 500,
-    bio: 'Registered veterinary technician offering home visits for injections, fluid therapy, bandaging, and senior pet care.',
-    rating: 4.8,
-    reviewCount: 92,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's12', date: 'Today', time: '02:00 PM', isBooked: false }
-    ]
-  },
-  {
-    _id: 'exp_reiki_1',
-    name: 'Sunita Chawla',
-    photo: '/expert_reiki.png',
-    specialisation: 'Intuitive Animal Communicator & Reiki Master',
-    category: 'Communicator/Psychotherapist/Reiki Healing',
-    specialtyTags: ['Reiki Healing', 'Grief Counseling', 'Energy Balance'],
-    experience: 14,
-    fee: 800,
-    bio: 'Telepathic animal communicator and Reiki master helping pet parents understand behavioral shifts and emotional well-being.',
-    rating: 4.9,
-    reviewCount: 240,
-    isOnline: true,
-    availableSlots: [
-      { _id: 's13', date: 'Tomorrow', time: '04:00 PM', isBooked: false }
-    ]
-  }
-];
-
   // Fetch experts list
   const fetchExperts = async () => {
     setIsLoadingExperts(true);
@@ -681,20 +459,13 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
         const allVets = data.vets || [];
         const fetchedExperts = allVets.filter((v: any) => v.category !== 'vet');
         
-        // Merge fetched experts with default mock experts so every category has active specialists
-        const combined = [...fetchedExperts];
-        DEFAULT_MOCK_EXPERTS.forEach(mockExp => {
-          if (!combined.some(e => e._id === mockExp._id || (e.name === mockExp.name && e.category === mockExp.category))) {
-            combined.push(mockExp);
-          }
-        });
-        setExperts(combined);
+        setExperts(fetchedExperts);
       } else {
-        setExperts(DEFAULT_MOCK_EXPERTS);
+        setExperts([]);
       }
     } catch (err) {
       console.error('Error fetching experts:', err);
-      setExperts(DEFAULT_MOCK_EXPERTS);
+      setExperts([]);
     } finally {
       setIsLoadingExperts(false);
     }
@@ -743,7 +514,11 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
 
   useEffect(() => {
     if (user?.pets && user.pets.length > 0) {
-      setSelectedPetName(user.pets[0].name);
+      setSelectedPetName(prev => {
+        if (prev && user.pets!.some((p: any) => p.name === prev)) return prev;
+        return user.pets![0].name;
+      });
+      setNewPetInput(false);
     }
   }, [user]);
 
@@ -759,6 +534,7 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
   // Category Listing experts list
   const activeCategoryConfig = CATEGORY_CONFIGS[selectedCategoryKey];
   const listedExperts = experts.filter(exp => {
+    if (exp.isApproved === false || (exp as any).isRejected) return false;
     const isThisCategory = 
       exp.category === selectedCategoryKey ||
       (selectedCategoryKey.includes('Behaviour') && exp.category.includes('Behaviour')) ||
@@ -768,7 +544,7 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
     
     if (listingSubFilter) {
       if (listingSubFilter === 'Available Today') {
-        return exp.availableSlots.some(s => s.date === 'Today' && !s.isBooked);
+        return exp.availableSlots.some(s => s.date === bookingDays()[0].iso && !s.isBooked && !isSlotBookingCutoff(s.time, s.date));
       }
       return exp.specialtyTags?.includes(listingSubFilter);
     }
@@ -808,6 +584,8 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
   // Action: Pick expert to start wizard
   const handleSelectExpert = (exp: Expert) => {
     setSelectedExpert(exp);
+    setSelectedTimeSlot('');
+    setCalendarSelectedDay(bookingDays()[0].dateNum);
     setSelectedSlot(null);
     setWizardStep(2);
     setCurrentView('wizard');
@@ -817,58 +595,38 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
   const [medicalReportName, setMedicalReportName] = useState<string>('');
 
   // Action: Final Confirmed Booking Post API
-  const handleConfirmBooking = async (paymentDetails?: { razorpayPaymentId?: string; razorpayOrderId?: string; razorpaySignature?: string }) => {
-    if (!token || !selectedExpert || !selectedSlot) return;
-
-    const petName = newPetInput ? customPetName : selectedPetName;
-    if (!petName.trim()) {
-      showPopup('Please specify your pet’s name.', 'warning');
-      return;
-    }
-
+  const [bookingBusy, setBookingBusy] = useState(false);
+  const handleConfirmBooking = async (payLater = false) => {
+    if (bookingBusy) return;
+    if (!token) return showPopup('Sign in before booking.', 'warning');
+    if (!selectedExpert || !selectedSlot) return showPopup('Select an available slot.', 'warning');
+    setBookingBusy(true);
     try {
-      const res = await fetch(`${API_BASE}/appointments`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          vetId: selectedExpert._id,
-          slotId: selectedSlot._id,
-          mode: (bookingMode === 'in-clinic' || bookingMode === 'in-person') ? 'in-clinic' : 'tele-consult',
-          petName: petName.trim(),
-          type: 'expert',
-          medicalDocument: medicalReportBase64,
-          razorpayPaymentId: paymentDetails?.razorpayPaymentId || '',
-          razorpayOrderId: paymentDetails?.razorpayOrderId || '',
-          razorpaySignature: paymentDetails?.razorpaySignature || ''
-        })
-      });
-
-      const data = await res.json();
-      if (res.ok) {
-        setConfirmedAppt(data.appointment);
-        setWizardStep(6);
-        setCurrentView('confirmed');
-        setMedicalReportBase64('');
-        setMedicalReportName('');
-        fetchExperts();
-      } else {
-        showPopup(data.message || 'Failed to confirm expert booking.', 'error');
-      }
-    } catch (err) {
-      console.error(err);
-      showPopup('Connection error confirming reservation.', 'error');
+      const appointment = await bookAppointment(token, {
+        vetId: selectedExpert._id, slotId: selectedSlot._id, date: selectedSlot.date, time: selectedSlot.time,
+        type: 'expert', mode: (bookingMode === 'in-clinic' || bookingMode === 'in-person') ? 'in-clinic' : 'tele-consult',
+        petName: (newPetInput ? customPetName : selectedPetName).trim(), medicalDocument: medicalReportBase64
+      }, payLater, selectedExpert.name, { email: user?.email, name: user?.fullName, contact: user?.phone });
+      setConfirmedAppt(appointment);
+      setWizardStep(6);
+      setCurrentView('confirmed');
+      fetchExperts();
+      setMedicalReportBase64('');
+      setMedicalReportName('');
+    } catch (error) {
+      showPopup(error instanceof Error ? error.message : 'Unable to confirm appointment.', 'error');
+    } finally {
+      setBookingBusy(false);
     }
   };
-
-
 
   // Admin Specialist Form Action
   const handleSaveExpert = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token || !expertFormName || !expertFormExp || !expertFormFee) return;
+    if (!token || !expertFormName.trim() || !expertFormEmail.trim() || !expertFormExp || !expertFormFee) {
+      if (token) showPopup('Please fill in Name, Email Address, Experience, and Consultation Fee.', 'warning');
+      return;
+    }
 
     const specialtyTagsArray = expertFormTagsInput
       .split(',')
@@ -1751,18 +1509,7 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                       </label>
                       <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar scrollbar-none">
                         {(() => {
-                          const dates = [];
-                          const today = new Date();
-                          for (let i = 0; i < 7; i++) {
-                            const d = new Date(today);
-                            d.setDate(today.getDate() + i);
-                            const dayName = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()];
-                            const mName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
-                            const dateNum = d.getDate();
-                            const dateStr = `${mName} ${dateNum}`;
-                            dates.push({ label: dayName, dateStr, dateNum });
-                          }
-                          return dates.map((item, idx) => {
+                          return bookingDays().map((item, idx) => {
                             const isSelected = calendarSelectedDay === item.dateNum || (idx === 0 && !calendarSelectedDay);
                             return (
                               <button
@@ -1771,6 +1518,7 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                                 onClick={() => {
                                   setCalendarSelectedDay(item.dateNum);
                                   setSelectedTimeSlot('');
+                                setSelectedSlot(null);
                                 }}
                                 className={`py-2.5 px-4 rounded-2xl text-xs font-bold transition-all shrink-0 flex flex-col items-center min-w-[85px] cursor-pointer ${
                                   isSelected
@@ -1816,22 +1564,10 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                       };
 
                       const doctorAvailableSlots = selectedExpert?.availableSlots || [];
-                      const todayNum = new Date().getDate();
-                      const selectedDayVal = calendarSelectedDay || todayNum;
-
-                      const dateMatchedSlots = doctorAvailableSlots.filter((s: any) => {
-                        if (!s.date) return true;
-                        const dLower = s.date.toLowerCase();
-                        if (selectedDayVal === todayNum && dLower.includes('today')) return true;
-                        if (selectedDayVal === todayNum + 1 && dLower.includes('tomorrow')) return true;
-                        if (s.date.includes(String(selectedDayVal))) return true;
-                        return false;
-                      });
-
-                      const activeSlots = dateMatchedSlots.length > 0 ? dateMatchedSlots : doctorAvailableSlots;
-                      const openedTimes = Array.from(new Set(activeSlots.map((s: any) => s.time)))
-                        .filter(Boolean)
-                        .filter(t => !isSlotTimePast(t, selectedDayVal));
+                      const days = bookingDays();
+                      const selectedDate = (days.find(d => d.dateNum === calendarSelectedDay) || days[0]).iso;
+                      const activeSlots = doctorAvailableSlots.filter(s => s.date === selectedDate && !isSlotBookingCutoff(s.time, s.date));
+                      const openedTimes = Array.from(new Set(activeSlots.map(s => s.time)));
 
                       const morningTimes = openedTimes.filter(t => parseTimeToMinutes(t) < 720);
                       const afternoonTimes = openedTimes.filter(t => {
@@ -1847,14 +1583,7 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
 
                       const handleChooseSlotTime = (t: string) => {
                         setSelectedTimeSlot(t);
-                        const dayVal = calendarSelectedDay || new Date().getDate();
-                        const mName = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][calendarMonth];
-                        setSelectedSlot({
-                          _id: `slot_${dayVal}_${t}`,
-                          date: `${mName} ${dayVal}`,
-                          time: t,
-                          isBooked: false
-                        });
+                        setSelectedSlot(activeSlots.find(s => s.time === t && !s.isBooked) || null);
                       };
 
                       const renderSlotGroup = (title: string, times: string[], IconComp: any) => {
@@ -1933,7 +1662,7 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                     </button>
                     <button
                       type="button"
-                      disabled={!selectedTimeSlot}
+                      disabled={!selectedSlot || !selectedTimeSlot}
                       onClick={() => setWizardStep(3)}
                       className={`px-7 py-3 text-xs sm:text-sm font-extrabold rounded-full transition-all flex items-center gap-2 ${
                         selectedTimeSlot
@@ -2006,27 +1735,8 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                   {/* Action Buttons */}
                   <div className="flex flex-col gap-2.5 mt-1">
                     <button
-                      onClick={() => {
-                        const petName = newPetInput ? customPetName : (selectedPetName || user?.pets?.[0]?.name);
-                        processRazorpayPayment({
-                          amount: selectedExpert.fee,
-                          receipt: `receipt_exp_${Date.now()}`,
-                          name: `Specialist Consult - ${selectedExpert.name}`,
-                          description: `Session fee for ${petName}`,
-                          prefill: {
-                            name: user?.fullName || '',
-                            email: user?.email || '',
-                            contact: user?.phone || '',
-                          },
-                          onSuccess: (paymentResp: any) => {
-                            handleConfirmBooking({
-                              razorpayPaymentId: paymentResp?.razorpay_payment_id,
-                              razorpayOrderId: paymentResp?.razorpay_order_id,
-                              razorpaySignature: paymentResp?.razorpay_signature
-                            });
-                          }
-                        });
-                      }}
+                      disabled={bookingBusy}
+                      onClick={() => handleConfirmBooking()}
                       className="w-full py-3.5 bg-[#2D4536] hover:bg-[#1E2E24] active:scale-[0.98] text-white text-xs sm:text-sm md:text-base font-extrabold rounded-full shadow-sm hover:shadow-md transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <span>Proceed to Pay ₹{selectedExpert.fee}</span>
@@ -2041,7 +1751,8 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                         ← Back
                       </button>
                       <button
-                        onClick={() => handleConfirmBooking()}
+                        disabled={bookingBusy}
+                        onClick={() => handleConfirmBooking(true)}
                         className="flex-1 py-2.5 px-4 bg-white border border-[#DCD5C7] hover:bg-[#FAF8F5] active:scale-[0.98] text-[#1C1A17] text-xs sm:text-sm font-bold rounded-full shadow-2xs transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                       >
                         Confirm Booking (Pay Later)
@@ -2069,13 +1780,8 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
           </div>
 
           <div>
-            <h2 className="font-serif font-extrabold text-xl text-[#2D4536]">Booking Confirmed!</h2>
-            <p className="text-[10px] text-stone-500 font-semibold mt-1">Your specialist consultation has been scheduled.</p>
-          </div>
-
-          {/* Real Email confirmation summary */}
-          <div className="bg-[#E8F0EA] border border-[#2D4536]/20 text-[#2D4536] rounded-xl px-4 py-2.5 text-[9.5px] font-bold w-full flex items-center justify-center gap-2">
-            <span>🌿</span> A confirmation summary has been sent to your email.
+            <h2 className="font-serif font-extrabold text-xl text-[#2D4536]">{confirmedAppt.status === 'pending' ? 'Consultation requested' : 'Booking confirmed'}</h2>
+            <p className="text-[10px] text-stone-500 font-semibold mt-1">{confirmedAppt.status === 'pending' ? 'Waiting for your specialist to accept.' : 'Your specialist consultation has been scheduled.'}</p>
           </div>
 
           {/* Session details */}
@@ -2175,7 +1881,7 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
 
           {/* Action buttons */}
           <div className="flex flex-col gap-2.5 w-full mt-2">
-            {confirmedAppt.mode === 'tele-consult' && (
+            {['confirmed', 'pending'].includes(confirmedAppt.status) && confirmedAppt.mode === 'tele-consult' && (
               <CallSessionButton 
                 appointment={confirmedAppt} 
                 onJoinCall={() => setShowCall(true)} 
@@ -2299,25 +2005,25 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
 
               {/* ADD/EDIT MODAL OVERLAY FORM */}
               {isAddingExpert && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[2000] flex items-end md:items-center justify-center px-4 transition-all">
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[3000] flex items-end sm:items-center justify-center px-3 sm:px-4 pt-3 pb-[max(0.75rem,var(--kb-inset,0px))] transition-all">
                   <form 
                     onSubmit={handleSaveExpert}
-                    className="bg-white rounded-t-3xl md:rounded-3xl p-5 w-full max-w-md flex flex-col gap-4 shadow-xl border border-warmBeige max-h-[85vh] overflow-y-auto"
+                    className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-md flex flex-col shadow-xl border border-warmBeige max-h-[calc(var(--vvh,100dvh)-1.5rem)] overflow-hidden"
                   >
-                    <div className="flex justify-between items-center pb-2 border-b border-stone-100">
+                    <div className="flex justify-between items-center px-5 py-4 border-b border-stone-100 shrink-0">
                       <h3 className="text-xs font-extrabold text-stone-500 uppercase">
                         {isEditingExpert ? 'Edit Expert Profile' : 'Add Expert Profile'}
                       </h3>
                       <button 
                         type="button"
                         onClick={() => { setIsAddingExpert(false); setIsEditingExpert(null); resetExpertForm(); }}
-                        className="text-stone-400 hover:text-stone-600 font-extrabold text-xs"
+                        className="text-stone-400 hover:text-stone-600 font-extrabold text-xs p-1 cursor-pointer"
                       >
                         ✕
                       </button>
                     </div>
 
-                    <div className="flex flex-col gap-3">
+                    <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-3 overscroll-contain">
                       <div>
                         <label className="text-[9px] font-extrabold text-stone-400 uppercase tracking-wider block mb-1">Full Name</label>
                         <input 
@@ -2355,11 +2061,12 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
                         <div>
-                          <label className="text-[9px] font-extrabold text-stone-400 uppercase tracking-wider block mb-1">Email Address</label>
+                          <label className="text-[9px] font-extrabold text-stone-400 uppercase tracking-wider block mb-1">Email Address *</label>
                           <input 
                             type="email"
+                            required
                             placeholder="expert@aumoha.com"
                             value={expertFormEmail}
                             onChange={(e) => setExpertFormEmail(e.target.value)}
@@ -2437,12 +2144,14 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                       </div>
                     </div>
 
-                    <button 
-                      type="submit"
-                      className="w-full py-3 bg-[#2D4536] hover:bg-[#1E2E24] text-white text-xs font-bold rounded-2xl shadow-md mt-2"
-                    >
-                      Save Specialist Profile
-                    </button>
+                    <div className="px-5 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
+                      <button 
+                        type="submit"
+                        className="w-full py-3 bg-[#2D4536] hover:bg-[#1E2E24] text-white text-xs font-bold rounded-2xl shadow-md cursor-pointer"
+                      >
+                        Save Specialist Profile
+                      </button>
+                    </div>
                   </form>
                 </div>
               )}
@@ -2463,32 +2172,27 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
 
       {/* MATCHING PROFILE PET MODAL FOR BOOKING FLOW */}
       {isPetModalOpen && (
-        <div className="fixed inset-0 z-[3000] bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 animate-in fade-in zoom-in duration-200">
-            <header className="flex justify-between items-start">
+        <div className="fixed inset-0 z-[3000] bg-[#1C1A17]/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))]">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full border border-[#F0EBE1] shadow-2xl flex flex-col max-h-[calc(var(--vvh,100dvh)-1rem)] overflow-hidden animate-in fade-in zoom-in duration-200">
+            <header className="flex justify-between items-start px-5 pt-5 pb-3 border-b border-stone-100 shrink-0">
               <div>
-                <h3 className="font-serif text-xl text-[#1C1A17] font-normal tracking-tight">Add New Pet</h3>
+                <h3 className="font-serif text-lg sm:text-xl text-[#1C1A17] font-normal tracking-tight">Add New Pet</h3>
                 <p className="text-[10px] text-stone-400 font-medium mt-0.5">Introduce a new member of your pet family</p>
               </div>
               <button
                 type="button"
                 onClick={() => setIsPetModalOpen(false)}
-                className="p-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-400 hover:text-stone-600 transition-colors cursor-pointer flex items-center justify-center"
+                className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-400 hover:text-stone-600 transition-colors cursor-pointer flex items-center justify-center"
               >
                 ✕
               </button>
             </header>
 
-            {petError && (
-              <div className="bg-[#FDEDEC] border border-[#F5C2C2] text-[#C0392B] rounded-xl px-4 py-2.5 text-[10px] font-semibold">
-                {petError}
-              </div>
-            )}
-
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!petForm.name.trim() || !petForm.type) {
+                const trimmedName = petForm.name.trim();
+                if (!trimmedName || !petForm.type) {
                   setPetError('Name and Pet Type are required.');
                   return;
                 }
@@ -2501,11 +2205,17 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                       'Content-Type': 'application/json',
                       Authorization: `Bearer ${token}`
                     },
-                    body: JSON.stringify(petForm)
+                    body: JSON.stringify({ ...petForm, name: trimmedName })
                   });
                   if (res.ok) {
-                    await syncProfile();
-                    setSelectedPetName(petForm.name);
+                    const data = await res.json();
+                    if (data?.user) {
+                      await syncProfile(data.user);
+                    } else {
+                      await syncProfile();
+                    }
+                    setSelectedPetName(trimmedName);
+                    setNewPetInput(false);
                     setIsPetModalOpen(false);
                   } else {
                     const err = await res.json();
@@ -2517,99 +2227,107 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
                   setIsPetSaving(false);
                 }
               }}
-              className="flex flex-col gap-4 text-left"
+              className="flex flex-col flex-1 min-h-0 overflow-hidden text-left"
             >
-              {/* Name & Type Grid */}
-              <div className="grid grid-cols-2 gap-4">
-                <div className="flex flex-col gap-1">
-                  <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Name *</label>
-                  <input
-                    type="text"
-                    value={petForm.name}
-                    onChange={(e) => setPetForm(prev => ({ ...prev, name: e.target.value }))}
-                    required
-                    placeholder="e.g. Max"
-                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Type *</label>
-                  <select
-                    value={petForm.type}
-                    onChange={(e) => setPetForm(prev => ({ ...prev, type: e.target.value }))}
-                    required
-                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
-                  >
-                    <option value="Dog">Dog</option>
-                    <option value="Cat">Cat</option>
-                    <option value="Bird">Bird</option>
-                    <option value="Fish">Fish</option>
-                    <option value="Rabbit">Rabbit</option>
-                    <option value="Reptile">Reptile</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-3.5 overscroll-contain">
+                {petError && (
+                  <div className="bg-[#FDEDEC] border border-[#F5C2C2] text-[#C0392B] rounded-xl px-4 py-2.5 text-[10px] font-semibold">
+                    {petError}
+                  </div>
+                )}
 
-              {/* Breed & Age Grid */}
-              <div className="grid grid-cols-2 gap-4">
-                <div className="flex flex-col gap-1">
-                  <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Breed</label>
-                  <input
-                    type="text"
-                    value={petForm.breed}
-                    onChange={(e) => setPetForm(prev => ({ ...prev, breed: e.target.value }))}
-                    placeholder="e.g. Beagle"
-                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Age (Years)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    placeholder="e.g. 3"
-                    value={petForm.age === undefined ? '' : petForm.age}
-                    onChange={(e) => setPetForm(prev => ({ ...prev, age: e.target.value === '' ? undefined : Number(e.target.value) }))}
-                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Gender radio */}
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Gender</span>
-                <div className="grid grid-cols-3 gap-2">
-                  {['male', 'female', 'unknown'].map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() => setPetForm(prev => ({ ...prev, gender: g as any }))}
-                      className={`py-2 px-3 text-xs font-semibold rounded-xl border text-center transition-all capitalize ${
-                        petForm.gender === g
-                          ? 'border-[#2D4536] bg-[#2D4536] text-white'
-                          : 'border-stone-200 bg-white text-stone-500 hover:bg-stone-50'
-                      }`}
+                {/* Name & Type Grid */}
+                <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Name *</label>
+                    <input
+                      type="text"
+                      value={petForm.name}
+                      onChange={(e) => setPetForm(prev => ({ ...prev, name: e.target.value }))}
+                      required
+                      placeholder="e.g. Max"
+                      className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Type *</label>
+                    <select
+                      value={petForm.type}
+                      onChange={(e) => setPetForm(prev => ({ ...prev, type: e.target.value }))}
+                      required
+                      className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
                     >
-                      {g}
-                    </button>
-                  ))}
+                      <option value="Dog">Dog</option>
+                      <option value="Cat">Cat</option>
+                      <option value="Bird">Bird</option>
+                      <option value="Fish">Fish</option>
+                      <option value="Rabbit">Rabbit</option>
+                      <option value="Reptile">Reptile</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Breed & Age Grid */}
+                <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Breed</label>
+                    <input
+                      type="text"
+                      value={petForm.breed}
+                      onChange={(e) => setPetForm(prev => ({ ...prev, breed: e.target.value }))}
+                      placeholder="e.g. Beagle"
+                      className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Age (Years)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="e.g. 3"
+                      value={petForm.age === undefined ? '' : petForm.age}
+                      onChange={(e) => setPetForm(prev => ({ ...prev, age: e.target.value === '' ? undefined : Number(e.target.value) }))}
+                      className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#2D4536] outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Gender radio */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Gender</span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {['male', 'female', 'unknown'].map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setPetForm(prev => ({ ...prev, gender: g as any }))}
+                        className={`py-2 px-3 text-xs font-semibold rounded-xl border text-center transition-all capitalize ${
+                          petForm.gender === g
+                            ? 'border-[#2D4536] bg-[#2D4536] text-white'
+                            : 'border-stone-200 bg-white text-stone-500 hover:bg-stone-50'
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
               {/* Submit Action */}
-              <div className="flex justify-end gap-2.5 mt-2">
+              <div className="flex justify-end gap-2.5 px-5 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsPetModalOpen(false)}
-                  className="px-4 py-2 text-xs font-bold rounded-xl border border-stone-200 bg-white text-stone-500 cursor-pointer"
+                  className="px-4 py-2.5 text-xs font-bold rounded-xl border border-stone-200 bg-white text-stone-500 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isPetSaving}
-                  className="px-5 py-2 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-bold text-xs rounded-xl transition-all cursor-pointer"
+                  className="px-5 py-2.5 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-bold text-xs rounded-xl transition-all cursor-pointer"
                 >
                   {isPetSaving ? 'Saving...' : 'Add Pet'}
                 </button>
@@ -2661,7 +2379,7 @@ const DEFAULT_MOCK_EXPERTS: Expert[] = [
 
             <div className="flex items-center gap-3 mt-1">
               <button onClick={() => setIsInstantModalOpen(false)} className="flex-1 py-3 bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold rounded-2xl text-xs transition-colors cursor-pointer">Cancel</button>
-              <button onClick={handleConfirmInstantCallPayment} className="flex-1 py-3 px-3 bg-[#1C1A17] hover:bg-stone-800 text-white font-extrabold rounded-2xl text-xs shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap">
+              <button disabled={bookingBusy} onClick={handleConfirmInstantCallPayment} className="flex-1 py-3 px-3 bg-[#1C1A17] hover:bg-stone-800 text-white font-extrabold rounded-2xl text-xs shadow-md transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap">
                 <span>Pay ₹{matchedInstantDoctor.fee} & Connect</span>
                 <svg className="w-3.5 h-3.5 fill-current text-white shrink-0" viewBox="0 0 24 24">
                   <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />

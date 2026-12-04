@@ -201,17 +201,37 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
   const [vets, setVets] = useState<any[]>([]);
   const [isVetsLoading, setIsVetsLoading] = useState(false);
   const [editingVetId, setEditingVetId] = useState<string | null>(null);
-  const [editVetFee, setEditVetFee] = useState('');
+  const [isVetModalOpen, setIsVetModalOpen] = useState(false);
   const [editVetName, setEditVetName] = useState('');
+  const [editVetCategory, setEditVetCategory] = useState('vet');
+  const [editVetSpecialisation, setEditVetSpecialisation] = useState('General Practice');
+  const [editVetEmail, setEditVetEmail] = useState('');
+  const [editVetPhone, setEditVetPhone] = useState('');
+  const [editVetExp, setEditVetExp] = useState('');
+  const [editVetFee, setEditVetFee] = useState('');
+  const [editVetBio, setEditVetBio] = useState('');
+  const [editVetRegNo, setEditVetRegNo] = useState('WBV-10432');
+  const [editVetQualification, setEditVetQualification] = useState('BVSc & AH');
+  const [editVetLanguages, setEditVetLanguages] = useState('English, Hindi, Odia');
   const [editVetIsOnline, setEditVetIsOnline] = useState(false);
+  const [editVetIsApproved, setEditVetIsApproved] = useState(true);
+  const [editVetSlots, setEditVetSlots] = useState<{ date: string; time: string; isBooked?: boolean }[]>([
+    { date: 'Today', time: '10:00 AM' },
+    { date: 'Today', time: '2:00 PM' },
+    { date: 'Tomorrow', time: '11:00 AM' }
+  ]);
   const [isSavingVet, setIsSavingVet] = useState(false);
   const [vetsError, setVetsError] = useState<string | null>(null);
+  const [vetsSuccess, setVetsSuccess] = useState<string | null>(null);
 
   const fetchVets = async () => {
     setIsVetsLoading(true);
     setVetsError(null);
     try {
-      const res = await fetch(`${API_BASE}/vets`);
+      const headers: HeadersInit = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      if (adminPassword) headers['X-Admin-Password'] = adminPassword;
+      const res = await fetch(`${API_BASE}/vets?showAll=true`, { headers });
       if (res.ok) {
         const data = await res.json();
         setVets(data.vets || []);
@@ -225,48 +245,152 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
     }
   };
 
+  const resetVetModalForm = () => {
+    setEditingVetId(null);
+    setEditVetName('');
+    setEditVetCategory('vet');
+    setEditVetSpecialisation('General Practice');
+    setEditVetEmail('');
+    setEditVetPhone('');
+    setEditVetExp('5');
+    setEditVetFee('500');
+    setEditVetBio('');
+    setEditVetRegNo('WBV-10432');
+    setEditVetQualification('BVSc & AH');
+    setEditVetLanguages('English, Hindi, Odia');
+    setEditVetIsOnline(true);
+    setEditVetIsApproved(true);
+    setEditVetSlots([
+      { date: 'Today', time: '10:00 AM' },
+      { date: 'Today', time: '2:00 PM' },
+      { date: 'Tomorrow', time: '11:00 AM' }
+    ]);
+    setVetsError(null);
+  };
+
+  const openCreateVetModal = () => {
+    resetVetModalForm();
+    setIsVetModalOpen(true);
+  };
+
   const startEditVet = (vet: any) => {
     setEditingVetId(vet._id);
-    setEditVetFee(String(vet.fee));
-    setEditVetName(vet.name);
+    setEditVetName(vet.name || '');
+    setEditVetCategory(vet.category || 'vet');
+    setEditVetSpecialisation(vet.specialisation || 'General Practice');
+    setEditVetEmail(vet.email || '');
+    setEditVetPhone(vet.phone || '');
+    setEditVetExp(vet.experience !== undefined ? String(vet.experience) : '5');
+    setEditVetFee(vet.fee !== undefined ? String(vet.fee) : '500');
+    setEditVetBio(vet.bio || '');
+    setEditVetRegNo(vet.registrationNo || 'WBV-10432');
+    setEditVetQualification(vet.qualification || 'BVSc & AH');
+    setEditVetLanguages(Array.isArray(vet.languages) ? vet.languages.join(', ') : (vet.languages || 'English, Hindi, Odia'));
     setEditVetIsOnline(!!vet.isOnline);
+    setEditVetIsApproved(vet.isApproved !== false);
+    setEditVetSlots(
+      Array.isArray(vet.availableSlots) && vet.availableSlots.length > 0
+        ? vet.availableSlots.map((s: any) => ({ _id: s._id, date: s.date || 'Today', time: s.time || '10:00 AM', isBooked: !!s.isBooked }))
+        : [{ date: 'Today', time: '10:00 AM' }]
+    );
+    setVetsError(null);
+    setIsVetModalOpen(true);
   };
 
   const cancelEditVet = () => {
-    setEditingVetId(null);
-    setEditVetFee('');
-    setEditVetName('');
-    setVetsError(null);
+    setIsVetModalOpen(false);
+    resetVetModalForm();
   };
 
-  const handleSaveVet = async (vetId: string) => {
+  const handleSaveVet = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     const feeNum = Number(editVetFee);
+    const expNum = Number(editVetExp);
     if (!editVetName.trim()) { setVetsError('Name cannot be empty.'); return; }
+    if (!editVetSpecialisation.trim()) { setVetsError('Specialisation cannot be empty.'); return; }
+    if (!editVetEmail.trim()) { setVetsError('Provider email is required to accept bookings.'); return; }
+    if (isNaN(expNum) || expNum < 0) { setVetsError('Experience must be 0 or more years.'); return; }
     if (isNaN(feeNum) || feeNum < 1) { setVetsError('Fee must be a positive number (₹).'); return; }
     setIsSavingVet(true);
     setVetsError(null);
+    setVetsSuccess(null);
+
+    const payload = {
+      name: editVetName.trim(),
+      category: editVetCategory || 'vet',
+      specialisation: editVetSpecialisation.trim(),
+      email: editVetEmail.trim(),
+      phone: editVetPhone.trim(),
+      experience: expNum,
+      fee: feeNum,
+      bio: editVetBio.trim(),
+      registrationNo: editVetRegNo.trim() || 'WBV-10432',
+      qualification: editVetQualification.trim() || 'BVSc & AH',
+      languages: editVetLanguages.split(',').map(l => l.trim()).filter(Boolean),
+      isOnline: editVetIsOnline,
+      isApproved: editVetIsApproved,
+      availableSlots: editVetSlots.filter(s => s.time?.trim())
+    };
+
     try {
-      const res = await fetch(`${API_BASE}/vets/${vetId}`, {
-        method: 'PUT',
+      const isEditingExisting = Boolean(editingVetId);
+      const res = await fetch(isEditingExisting ? `${API_BASE}/vets/${editingVetId}` : `${API_BASE}/vets`, {
+        method: isEditingExisting ? 'PUT' : 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`,
           'X-Admin-Password': adminPassword
         },
-        body: JSON.stringify({ name: editVetName, fee: feeNum, isOnline: editVetIsOnline })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (res.ok && data.status === 'success') {
-        setVets(prev => prev.map(v => v._id === vetId ? { ...v, name: editVetName, fee: feeNum, isOnline: editVetIsOnline } : v));
+        setVetsSuccess(isEditingExisting ? 'Vet profile updated successfully.' : 'Veterinarian profile created successfully.');
+        setTimeout(() => setVetsSuccess(null), 4000);
         cancelEditVet();
+        await fetchVets();
+        await fetchPendingVets();
       } else {
-        setVetsError(data.message || 'Failed to save changes.');
+        setVetsError(data.message || 'Failed to save vet profile.');
       }
     } catch {
-      setVetsError('Network error saving vet.');
+      setVetsError('Network error saving vet profile.');
     } finally {
       setIsSavingVet(false);
     }
+  };
+
+  const handleDeleteVet = (vet: any) => {
+    openConfirmation({
+      title: 'Delete Vet / Specialist?',
+      message: `Are you sure you want to permanently remove ${vet.name} from the directory?`,
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      isDestructive: true,
+      onConfirm: async () => {
+        setVetsError(null);
+        try {
+          const res = await fetch(`${API_BASE}/vets/${vet._id}`, {
+            method: 'DELETE',
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'X-Admin-Password': adminPassword
+            }
+          });
+          if (res.ok) {
+            setVetsSuccess(`${vet.name} removed from directory.`);
+            setTimeout(() => setVetsSuccess(null), 3500);
+            fetchVets();
+            fetchPendingVets();
+          } else {
+            const data = await res.json();
+            setVetsError(data.message || 'Failed to delete vet profile.');
+          }
+        } catch {
+          setVetsError('Network error deleting vet profile.');
+        }
+      }
+    });
   };
 
   const [pendingVets, setPendingVets] = useState<any[]>([]);
@@ -289,6 +413,8 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
   };
 
   const handleApproveVet = async (id: string, isApproved: boolean) => {
+    setVetsError(null);
+    setVetsSuccess(null);
     try {
       const res = await fetch(`${API_BASE}/admin/vets/${id}/approve`, {
         method: 'PUT',
@@ -299,12 +425,18 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
         },
         body: JSON.stringify({ isApproved })
       });
+      const data = await res.json();
       if (res.ok) {
-        fetchPendingVets();
-        fetchVets();
+        setVetsSuccess(isApproved ? 'Vet profile approved and published to directory.' : 'Vet profile unapproved / hidden from directory.');
+        setTimeout(() => setVetsSuccess(null), 3500);
+        await fetchPendingVets();
+        await fetchVets();
+      } else {
+        setVetsError(data.message || 'Failed to update approval status.');
       }
     } catch (err) {
       console.error('Error approving vet:', err);
+      setVetsError('Network error updating approval status.');
     }
   };
 
@@ -973,11 +1105,11 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
         </div>
         <div className="bg-[#FAF5EF] border border-[#EBE3D5] p-3.5 rounded-2xl flex flex-col gap-1">
           <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#9A4B1A]">Doctors / Vets</span>
-          <span className="font-serif text-xl sm:text-2xl font-black text-[#9A4B1A]">{vets.filter(v => v.category === 'vet' || !v.category).length || 1}</span>
+          <span className="font-serif text-xl sm:text-2xl font-black text-[#9A4B1A]">{vets.filter(v => v.category === 'vet' || !v.category).length}</span>
         </div>
         <div className="bg-[#FAF5EF] border border-[#EBE3D5] p-3.5 rounded-2xl flex flex-col gap-1">
           <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">Specialists</span>
-          <span className="font-serif text-xl sm:text-2xl font-black text-emerald-800">{vets.filter(v => v.category === 'expert').length || 1}</span>
+          <span className="font-serif text-xl sm:text-2xl font-black text-emerald-800">{vets.filter(v => v.category && v.category !== 'vet').length}</span>
         </div>
         <div className="bg-[#FAF5EF] border border-[#EBE3D5] p-3.5 rounded-2xl flex flex-col gap-1">
           <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-700">SOS Alerts</span>
@@ -1038,7 +1170,11 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
         </button>
 
         <button
-          onClick={() => setCurrentTab('vets')}
+          onClick={() => {
+            setCurrentTab('vets');
+            fetchVets();
+            fetchPendingVets();
+          }}
           className={`px-4 py-2.5 text-xs font-bold rounded-xl whitespace-nowrap transition-all cursor-pointer flex items-center gap-2 shrink-0 ${
             currentTab === 'vets'
               ? 'bg-[#072654] text-white shadow-md scale-[1.02]'
@@ -1698,27 +1834,82 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
 
       {/* ======================= VETS & EXPERTS TAB ======================= */}
       {currentTab === 'vets' && (
-        <section className="bg-[#FCFAF7] border border-[#F0EBE1] rounded-[24px] p-5 md:p-6 flex flex-col gap-4 shadow-sm">
-          <div className="flex items-center justify-between border-b border-[#EBE3D5]/80 pb-2.5">
+        <section className="bg-[#FCFAF7] border border-[#F0EBE1] rounded-[24px] p-4 sm:p-5 md:p-6 flex flex-col gap-5 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#EBE3D5]/80 pb-3">
             <div>
               <h2 className="font-serif text-lg text-[#1C1A17] font-normal">Manage Vets & Experts</h2>
-              <p className="text-[11px] text-stone-400 font-medium mt-0.5">Edit consultation fees, names, and availability status for all registered vets and specialists.</p>
+              <p className="text-[11px] text-stone-400 font-medium mt-0.5">Create veterinarian profiles, approve registrations, and manage fees, slots, and visibility.</p>
             </div>
-            <button
-              onClick={fetchVets}
-              className="px-3 py-1.5 bg-white hover:bg-stone-50 border border-stone-200 rounded-xl text-xs font-bold text-stone-700 transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
-            >
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="23 4 23 10 17 10" />
-                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-              </svg>
-              Refresh
-            </button>
+            <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+              <button
+                type="button"
+                onClick={openCreateVetModal}
+                className="px-3.5 py-2 bg-[#2D4536] hover:bg-[#1E2E24] text-white rounded-xl text-xs font-extrabold transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
+              >
+                <span>+</span>
+                <span>Add Vet / Expert</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { fetchVets(); fetchPendingVets(); }}
+                className="px-3 py-2 bg-white hover:bg-stone-50 border border-stone-200 rounded-xl text-xs font-bold text-stone-700 transition-all cursor-pointer shadow-sm flex items-center gap-1.5"
+              >
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="23 4 23 10 17 10" />
+                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                </svg>
+                Refresh
+              </button>
+            </div>
           </div>
 
-          {vetsError && (
+          {vetsError && !isVetModalOpen && (
             <div className="bg-[#FDEDEC] border border-[#F5C2C2] text-[#C0392B] rounded-xl px-4 py-2.5 text-xs font-semibold">
               {vetsError}
+            </div>
+          )}
+
+          {vetsSuccess && (
+            <div className="bg-[#E8F5E9] border border-[#C8E6C9] text-[#2E7D32] rounded-xl px-4 py-2.5 text-xs font-semibold">
+              {vetsSuccess}
+            </div>
+          )}
+
+          {/* Pending Approvals Queue */}
+          {pendingVets.length > 0 && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-900">
+                  Pending Approvals ({pendingVets.length})
+                </h3>
+                <span className="text-[10px] font-semibold text-amber-700">Hidden from directory until approved</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {pendingVets.map((pv) => (
+                  <div key={pv._id} className="bg-white border border-amber-200/80 rounded-xl p-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-[#1C1A17] truncate">{pv.name}</p>
+                      <p className="text-[10px] text-stone-500 truncate">{pv.specialisation} • {pv.email || 'No email'}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleApproveVet(pv._id, true)}
+                        className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold rounded-lg cursor-pointer"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApproveVet(pv._id, false)}
+                        className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[10px] font-bold rounded-lg cursor-pointer"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -1733,75 +1924,15 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {vets.map((vet) => (
-                <div key={vet._id} className="bg-white border border-[#EBE3D5] rounded-2xl p-4 flex flex-col gap-3 shadow-sm hover:shadow-md transition-all">
-                  {editingVetId === vet._id ? (
-                    /* EDIT MODE */
-                    <div className="flex flex-col gap-3">
-                      <div className="flex items-center gap-3">
-                        <img src={vet.photo || '/sairaj_avatar.png'} alt={vet.name} className="w-10 h-10 rounded-full object-cover border-2 border-[#EBE3D5] shrink-0" />
-                        <div className="flex-1 min-w-0">
-                          <p className="text-[10px] text-stone-400 font-bold uppercase tracking-wider mb-1">Name</p>
-                          <input
-                            type="text"
-                            value={editVetName}
-                            onChange={e => setEditVetName(e.target.value)}
-                            className="w-full bg-stone-50 rounded-xl py-1.5 px-3 text-xs text-[#1C1A17] border border-[#EBE3D5] focus:border-[#072654] focus:ring-1 focus:ring-[#072654]/30 outline-none transition-all"
-                          />
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <p className="text-[10px] text-stone-400 font-bold uppercase tracking-wider mb-1">Consultation Fee (₹)</p>
-                          <input
-                            type="number"
-                            min="1"
-                            value={editVetFee}
-                            onChange={e => setEditVetFee(e.target.value)}
-                            className="w-full bg-stone-50 rounded-xl py-1.5 px-3 text-xs text-[#1C1A17] border border-[#EBE3D5] focus:border-[#072654] focus:ring-1 focus:ring-[#072654]/30 outline-none transition-all"
-                          />
-                        </div>
-                        <div>
-                          <p className="text-[10px] text-stone-400 font-bold uppercase tracking-wider mb-1">Availability</p>
-                          <button
-                            type="button"
-                            onClick={() => setEditVetIsOnline(v => !v)}
-                            className={`w-full py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                              editVetIsOnline
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                : 'bg-stone-50 border-stone-200 text-stone-500'
-                            }`}
-                          >
-                            <span className={`w-2 h-2 rounded-full ${editVetIsOnline ? 'bg-emerald-500' : 'bg-stone-400'}`} />
-                            {editVetIsOnline ? 'Online' : 'Offline'}
-                          </button>
-                        </div>
-                      </div>
-                      <div className="flex gap-2 justify-end">
-                        <button
-                          type="button"
-                          onClick={cancelEditVet}
-                          className="px-4 py-1.5 text-xs font-bold text-stone-500 bg-stone-100 hover:bg-stone-200 rounded-xl transition-all cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSaveVet(vet._id)}
-                          disabled={isSavingVet}
-                          className="px-4 py-1.5 text-xs font-bold text-white bg-[#072654] hover:bg-[#0c3570] disabled:opacity-60 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
-                        >
-                          {isSavingVet ? <><span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />Saving...</> : 'Save Changes'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    /* VIEW MODE */
-                    <div className="flex items-center gap-3">
-                      <img src={vet.photo || '/sairaj_avatar.png'} alt={vet.name} className="w-10 h-10 rounded-full object-cover border-2 border-[#EBE3D5] shrink-0" />
+              {vets.map((vet) => {
+                const isApproved = vet.isApproved !== false && vet.isRejected !== true;
+                return (
+                  <div key={vet._id} className="bg-white border border-[#EBE3D5] rounded-2xl p-4 flex flex-col gap-3 shadow-sm hover:shadow-md transition-all">
+                    <div className="flex items-start gap-3">
+                      <img src={vet.photo || '/sairaj_avatar.png'} alt={vet.name} className="w-11 h-11 rounded-full object-cover border-2 border-[#EBE3D5] shrink-0" />
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-extrabold text-[#1C1A17]">{vet.name}</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-extrabold text-[#1C1A17] truncate">{vet.name}</span>
                           <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full flex items-center gap-1 ${
                             vet.isOnline ? 'bg-emerald-100 text-emerald-700' : 'bg-stone-100 text-stone-500'
                           }`}>
@@ -1809,29 +1940,322 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
                             {vet.isOnline ? 'Online' : 'Offline'}
                           </span>
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#072654]/10 text-[#072654]">
-                            {vet.category === 'vet' ? 'Veterinarian' : vet.category}
+                            {vet.category === 'vet' || !vet.category ? 'Veterinarian' : vet.category}
+                          </span>
+                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${
+                            vet.isRejected
+                              ? 'bg-rose-50 border-rose-200 text-rose-700'
+                              : isApproved
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                : 'bg-amber-50 border-amber-200 text-amber-700'
+                          }`}>
+                            {vet.isRejected ? 'Rejected' : isApproved ? 'Visible' : 'Pending'}
                           </span>
                         </div>
-                        <p className="text-[10px] text-stone-400 mt-0.5">{vet.specialisation} · {vet.experience}yr exp</p>
+                        <p className="text-[10px] text-stone-500 mt-0.5 truncate">{vet.specialisation} · {vet.experience}yr exp</p>
+                        {vet.email && (
+                          <p className="text-[10px] text-stone-400 truncate">{vet.email}</p>
+                        )}
                       </div>
                       <div className="text-right shrink-0">
                         <p className="text-sm font-extrabold text-[#2D4536]">₹{vet.fee}</p>
                         <p className="text-[9px] text-stone-400">per session</p>
                       </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-stone-100">
                       <button
-                        onClick={() => startEditVet(vet)}
-                        className="ml-1 px-2.5 py-1.5 text-[10px] font-bold text-[#072654] bg-[#072654]/10 hover:bg-[#072654]/20 rounded-xl transition-all cursor-pointer shrink-0 flex items-center gap-1"
+                        type="button"
+                        onClick={() => handleApproveVet(vet._id, !isApproved)}
+                        className={`px-2.5 py-1.5 text-[10px] font-bold rounded-xl border transition-all cursor-pointer ${
+                          isApproved
+                            ? 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                        }`}
                       >
-                        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                          <path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                        </svg>
+                        {isApproved ? 'Unapprove' : 'Approve'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditVet(vet)}
+                        className="px-2.5 py-1.5 text-[10px] font-bold text-[#072654] bg-[#072654]/10 hover:bg-[#072654]/20 rounded-xl transition-all cursor-pointer flex items-center gap-1"
+                      >
                         Edit
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteVet(vet)}
+                        className="px-2.5 py-1.5 text-[10px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition-all cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Create / Edit Vet Modal */}
+          {isVetModalOpen && (
+            <div className="fixed inset-0 z-[3000] bg-[#1C1A17]/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+              <form
+                onSubmit={handleSaveVet}
+                className="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl shadow-2xl border border-[#EBE3D5] max-h-[90dvh] flex flex-col overflow-hidden"
+              >
+                <div className="flex items-center justify-between px-5 py-4 border-b border-stone-100 shrink-0">
+                  <div>
+                    <h3 className="font-serif text-base font-bold text-[#1C1A17]">
+                      {editingVetId ? 'Edit Vet / Specialist Profile' : 'Create Veterinarian Profile'}
+                    </h3>
+                    <p className="text-[10px] text-stone-400 font-medium">Configure credentials, fee, visibility, and consultation slots</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={cancelEditVet}
+                    className="w-8 h-8 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-600 font-bold text-xs flex items-center justify-center cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+                  {vetsError && (
+                    <div className="bg-[#FDEDEC] border border-[#F5C2C2] text-[#C0392B] rounded-xl px-3.5 py-2 text-xs font-semibold">
+                      {vetsError}
                     </div>
                   )}
+
+                  <div>
+                    <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editVetName}
+                      onChange={e => setEditVetName(e.target.value)}
+                      placeholder="e.g. Dr. Ananya Patra"
+                      className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Role Category *</label>
+                      <select
+                        value={editVetCategory}
+                        onChange={e => setEditVetCategory(e.target.value)}
+                        className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                      >
+                        <option value="vet">Veterinarian</option>
+                        <option value="Nutritionist">Nutritionist</option>
+                        <option value="Animal Behaviourist">Animal Behaviourist</option>
+                        <option value="Trainer">Trainer</option>
+                        <option value="Behaviourist">Behaviourist</option>
+                        <option value="Physiotherapist">Physiotherapist</option>
+                        <option value="Wellness & Palliative">Wellness & Palliative</option>
+                        <option value="Homeopathy Vet">Homeopathy Vet</option>
+                        <option value="Rehab Specialist">Rehab Specialist</option>
+                        <option value="At-Home Support">At-Home Support</option>
+                        <option value="Communicator/Psychotherapist/Reiki Healing">Reiki Healing / Communicator</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Specialisation *</label>
+                      <input
+                        type="text"
+                        required
+                        value={editVetSpecialisation}
+                        onChange={e => setEditVetSpecialisation(e.target.value)}
+                        placeholder="e.g. Small Animal & Surgery"
+                        className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Email Address *</label>
+                      <input
+                        type="email"
+                        required
+                        value={editVetEmail}
+                        onChange={e => setEditVetEmail(e.target.value)}
+                        placeholder="doctor@aumoha.com"
+                        className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Phone Number</label>
+                      <input
+                        type="tel"
+                        value={editVetPhone}
+                        onChange={e => setEditVetPhone(e.target.value)}
+                        placeholder="+91 98765 43210"
+                        className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Experience (Years) *</label>
+                      <input
+                        type="number"
+                        min="0"
+                        required
+                        value={editVetExp}
+                        onChange={e => setEditVetExp(e.target.value)}
+                        className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Fee (₹) *</label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={editVetFee}
+                        onChange={e => setEditVetFee(e.target.value)}
+                        className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Registration No.</label>
+                      <input
+                        type="text"
+                        value={editVetRegNo}
+                        onChange={e => setEditVetRegNo(e.target.value)}
+                        placeholder="WBV-10432"
+                        className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Qualification</label>
+                      <input
+                        type="text"
+                        value={editVetQualification}
+                        onChange={e => setEditVetQualification(e.target.value)}
+                        placeholder="BVSc & AH"
+                        className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Languages (Comma Separated)</label>
+                    <input
+                      type="text"
+                      value={editVetLanguages}
+                      onChange={e => setEditVetLanguages(e.target.value)}
+                      placeholder="English, Hindi, Odia"
+                      className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl py-2 px-3 text-xs text-[#1C1A17] outline-none focus:border-[#072654]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block mb-1">Bio / Clinical Summary</label>
+                    <textarea
+                      rows={2}
+                      value={editVetBio}
+                      onChange={e => setEditVetBio(e.target.value)}
+                      placeholder="Short description of clinical specialties..."
+                      className="w-full bg-[#FCFAF7] border border-[#EBE3D5] rounded-xl p-2.5 text-xs text-[#1C1A17] outline-none focus:border-[#072654] resize-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setEditVetIsOnline(v => !v)}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                        editVetIsOnline ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-stone-50 border-stone-200 text-stone-500'
+                      }`}
+                    >
+                      <span className={`w-2 h-2 rounded-full ${editVetIsOnline ? 'bg-emerald-500' : 'bg-stone-400'}`} />
+                      {editVetIsOnline ? 'Online Now' : 'Offline'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditVetIsApproved(v => !v)}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                        editVetIsApproved ? 'bg-[#2D4536]/10 border-[#2D4536]/30 text-[#2D4536]' : 'bg-amber-50 border-amber-200 text-amber-700'
+                      }`}
+                    >
+                      {editVetIsApproved ? '✓ Approved & Visible' : 'Pending Approval'}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Available Slots</label>
+                      <button
+                        type="button"
+                        onClick={() => setEditVetSlots(prev => [...prev, { date: 'Today', time: '10:00 AM' }])}
+                        className="text-[10px] font-extrabold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        + Add Slot
+                      </button>
+                    </div>
+                    <div className="flex flex-col gap-2 max-h-32 overflow-y-auto pr-1">
+                      {editVetSlots.map((slot, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <select
+                            value={slot.date}
+                            onChange={e => {
+                              const next = [...editVetSlots];
+                              next[idx] = { ...next[idx], date: e.target.value };
+                              setEditVetSlots(next);
+                            }}
+                            className="bg-[#FCFAF7] border border-[#EBE3D5] rounded-lg px-2 py-1.5 text-[11px] font-semibold flex-1"
+                          >
+                            <option value="Today">Today</option>
+                            <option value="Tomorrow">Tomorrow</option>
+                            <option value="Daily">Daily</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={slot.time}
+                            onChange={e => {
+                              const next = [...editVetSlots];
+                              next[idx] = { ...next[idx], time: e.target.value };
+                              setEditVetSlots(next);
+                            }}
+                            placeholder="10:00 AM"
+                            className="bg-[#FCFAF7] border border-[#EBE3D5] rounded-lg px-2 py-1.5 text-[11px] font-semibold w-24 text-center"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setEditVetSlots(prev => prev.filter((_, i) => i !== idx))}
+                            className="text-rose-500 font-bold text-xs px-1.5 py-1 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              ))}
+
+                <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
+                  <button
+                    type="button"
+                    onClick={cancelEditVet}
+                    className="px-4 py-2 text-xs font-bold text-stone-600 bg-white border border-stone-200 hover:bg-stone-50 rounded-xl cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingVet}
+                    className="px-5 py-2 text-xs font-extrabold text-white bg-[#072654] hover:bg-[#0c3570] disabled:opacity-60 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  >
+                    {isSavingVet ? 'Saving...' : editingVetId ? 'Save Changes' : 'Create Vet Profile'}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
         </section>
@@ -2460,8 +2884,8 @@ export default function AdminDashboard({ onClose }: AdminDashboardProps) {
 
       {/* Custom Confirmation Dialog Modal */}
       {isConfirmOpen && confirmConfig && (
-        <div className="fixed inset-0 z-50 bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-sm w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 animate-in fade-in zoom-in duration-200">
+        <div className="fixed inset-0 z-[3100] bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-sm w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 max-h-[calc(100dvh-2rem)] overflow-y-auto animate-in fade-in zoom-in duration-200">
             <div className="flex flex-col gap-1 text-center select-none">
               <h4 className="font-serif text-lg text-[#1C1A17] font-semibold">{confirmConfig.title}</h4>
               <p className="text-xs text-stone-400 font-medium leading-relaxed mt-1">{confirmConfig.message}</p>

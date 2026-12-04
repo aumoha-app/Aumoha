@@ -559,8 +559,8 @@ export default function SupportRequestDetail({
 
       {/* --- OFFER YOUR HELP MODAL (Screen 5) --- */}
       {showHelpModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[3000] flex items-end md:items-center justify-center px-4 transition-all">
-          <div className="bg-white w-full max-w-lg rounded-t-[32px] md:rounded-[32px] p-6 pb-28 md:pb-8 shadow-2xl flex flex-col gap-5 max-h-[85vh] md:max-h-[90vh] overflow-y-auto scrollbar-hide animate-scaleIn select-none">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[3000] flex items-end md:items-center justify-center px-3 sm:px-4 pt-3 pb-[max(0px,var(--kb-inset,0px))] transition-all">
+          <div className="bg-white w-full max-w-lg rounded-t-[32px] md:rounded-[32px] p-6 pb-8 shadow-2xl flex flex-col gap-5 max-h-[calc(var(--vvh,100dvh)-1rem)] overflow-y-auto scrollbar-hide animate-scaleIn select-none overscroll-contain">
             
             {/* Context Header */}
             <div className="flex justify-between items-center border-b border-[#F0EBE1] pb-3.5">

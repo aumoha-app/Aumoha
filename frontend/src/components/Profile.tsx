@@ -17,7 +17,7 @@ interface ProfileProps {
 }
 
 export default function Profile({ onOpenAdmin }: ProfileProps) {
-  const { user, token, signOut, syncProfile } = useAuth();
+  const { user, token, isProvider, signOut, syncProfile } = useAuth();
   const [isAdmin, setIsAdmin] = useState(false);
   const [isTermsOpen, setIsTermsOpen] = useState(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
@@ -614,7 +614,7 @@ export default function Profile({ onOpenAdmin }: ProfileProps) {
       </div>
 
       {/* DOCTOR / PROVIDER DASHBOARD BANNER */}
-      {(user?.role === 'doctor' || user?.role === 'expert') && (
+      {(isProvider || user?.role === 'doctor' || user?.role === 'expert') && (
         <Link
           href="/provider"
           className="w-full bg-[#FAF4EC] hover:bg-[#F5ECE0] border border-[#F0E4D4] hover:border-[#2D4536]/40 rounded-2xl p-4 flex items-center justify-between shadow-xs transition-all duration-200 cursor-pointer select-none group text-left"
@@ -1124,11 +1124,11 @@ export default function Profile({ onOpenAdmin }: ProfileProps) {
 
       {/* 9. PET MODAL OVERLAY */}
       {isPetModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 animate-in fade-in zoom-in duration-200">
-            <header className="flex justify-between items-start">
+        <div className="fixed inset-0 z-[3000] bg-[#1C1A17]/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))]">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full border border-[#F0EBE1] shadow-2xl flex flex-col max-h-[calc(var(--vvh,100dvh)-1rem)] overflow-hidden animate-in fade-in zoom-in duration-200">
+            <header className="flex justify-between items-start px-5 pt-5 pb-3 border-b border-stone-100 shrink-0">
               <div>
-                <h3 className="font-serif text-xl text-[#1C1A17] font-bold tracking-tight">
+                <h3 className="font-serif text-lg sm:text-xl text-[#1C1A17] font-bold tracking-tight">
                   {selectedPet ? 'Edit Pet Profile' : 'Add New Pet'}
                 </h3>
                 <p className="text-xs text-stone-400 font-medium mt-0.5">
@@ -1138,7 +1138,7 @@ export default function Profile({ onOpenAdmin }: ProfileProps) {
               <button
                 type="button"
                 onClick={handleClosePetModal}
-                className="p-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-400 hover:text-stone-600 transition-colors cursor-pointer flex items-center justify-center"
+                className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-400 hover:text-stone-600 transition-colors cursor-pointer flex items-center justify-center"
               >
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.5">
                   <line x1="18" y1="6" x2="6" y2="18" />
@@ -1147,158 +1147,160 @@ export default function Profile({ onOpenAdmin }: ProfileProps) {
               </button>
             </header>
 
-            {petError && (
-              <div className="bg-[#FDEDEC] border border-[#F5C2C2] text-[#C0392B] rounded-xl px-4 py-2.5 text-xs font-semibold">
-                {petError}
-              </div>
-            )}
+            <form onSubmit={handleSavePet} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-3.5 overscroll-contain">
+                {petError && (
+                  <div className="bg-[#FDEDEC] border border-[#F5C2C2] text-[#C0392B] rounded-xl px-4 py-2.5 text-xs font-semibold">
+                    {petError}
+                  </div>
+                )}
 
-            <form onSubmit={handleSavePet} className="flex flex-col gap-4">
-              <div className="flex flex-col items-center gap-2 select-none">
-                <div className="w-20 h-20 rounded-2xl overflow-hidden border border-[#EBE3D5] bg-[#F5F2EC] flex items-center justify-center shadow-inner relative">
-                  {petForm.photo ? (
-                    <img src={petForm.photo} alt="Pet Preview" className="w-full h-full object-cover" />
-                  ) : (
-                    getPetIcon(petForm.type, "w-10 h-10 text-black")
-                  )}
-                </div>
+                <div className="flex flex-col items-center gap-2 select-none">
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border border-[#EBE3D5] bg-[#F5F2EC] flex items-center justify-center shadow-inner relative">
+                    {petForm.photo ? (
+                      <img src={petForm.photo} alt="Pet Preview" className="w-full h-full object-cover" />
+                    ) : (
+                      getPetIcon(petForm.type, "w-9 h-9 sm:w-10 sm:h-10 text-black")
+                    )}
+                  </div>
 
-                <input
-                  type="file"
-                  ref={petFileInputRef}
-                  onChange={handlePetFileChange}
-                  accept="image/*"
-                  className="hidden"
-                />
+                  <input
+                    type="file"
+                    ref={petFileInputRef}
+                    onChange={handlePetFileChange}
+                    accept="image/*"
+                    className="hidden"
+                  />
 
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => petFileInputRef.current?.click()}
-                    className="px-2.5 py-1 bg-white hover:bg-stone-50 border border-[#EBE3D5] text-[#1C1A17] font-bold text-[10px] rounded-lg transition-colors cursor-pointer"
-                  >
-                    Upload Photo
-                  </button>
-                  {petForm.photo && (
+                  <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => setPetForm(prev => ({ ...prev, photo: '' }))}
-                      className="px-2.5 py-1 bg-white hover:bg-red-50 hover:border-red-200 border border-[#EBE3D5] text-red-500 font-bold text-[10px] rounded-lg transition-colors cursor-pointer"
+                      onClick={() => petFileInputRef.current?.click()}
+                      className="px-2.5 py-1 bg-white hover:bg-stone-50 border border-[#EBE3D5] text-[#1C1A17] font-bold text-[10px] rounded-lg transition-colors cursor-pointer"
                     >
-                      Remove
+                      Upload Photo
                     </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="flex flex-col gap-1">
-                  <label htmlFor="pet-name" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Name *</label>
-                  <input
-                    type="text"
-                    id="pet-name"
-                    value={petForm.name}
-                    onChange={(e) => setPetForm(prev => ({ ...prev, name: e.target.value }))}
-                    required
-                    placeholder="e.g. Max"
-                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all"
-                  />
+                    {petForm.photo && (
+                      <button
+                        type="button"
+                        onClick={() => setPetForm(prev => ({ ...prev, photo: '' }))}
+                        className="px-2.5 py-1 bg-white hover:bg-red-50 hover:border-red-200 border border-[#EBE3D5] text-red-500 font-bold text-[10px] rounded-lg transition-colors cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex flex-col gap-1">
-                  <label htmlFor="pet-type" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Type *</label>
-                  <select
-                    id="pet-type"
-                    value={petForm.type}
-                    onChange={(e) => setPetForm(prev => ({ ...prev, type: e.target.value }))}
-                    required
-                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all cursor-pointer font-medium"
-                  >
-                    <option value="Dog">Dog</option>
-                    <option value="Cat">Cat</option>
-                    <option value="Bird">Bird</option>
-                    <option value="Fish">Fish</option>
-                    <option value="Rabbit">Rabbit</option>
-                    <option value="Reptile">Reptile</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-              </div>
+                <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="pet-name" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Name *</label>
+                    <input
+                      type="text"
+                      id="pet-name"
+                      value={petForm.name}
+                      onChange={(e) => setPetForm(prev => ({ ...prev, name: e.target.value }))}
+                      required
+                      placeholder="e.g. Max"
+                      className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all"
+                    />
+                  </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div className="flex flex-col gap-1">
-                  <label htmlFor="pet-breed" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Breed</label>
-                  <input
-                    type="text"
-                    id="pet-breed"
-                    value={petForm.breed}
-                    onChange={(e) => setPetForm(prev => ({ ...prev, breed: e.target.value }))}
-                    placeholder="e.g. Beagle, Persian"
-                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label htmlFor="pet-age" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Age (Years)</label>
-                  <input
-                    type="number"
-                    id="pet-age"
-                    min="0"
-                    max="100"
-                    step="1"
-                    value={petForm.age === undefined ? '' : petForm.age}
-                    onChange={(e) => setPetForm(prev => ({ ...prev, age: e.target.value === '' ? undefined : Number(e.target.value) }))}
-                    placeholder="e.g. 3"
-                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Gender</span>
-                <div className="grid grid-cols-3 gap-2">
-                  {['male', 'female', 'unknown'].map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() => setPetForm(prev => ({ ...prev, gender: g as any }))}
-                      className={`py-2 px-3 text-xs font-semibold rounded-xl border text-center transition-all cursor-pointer capitalize ${
-                        petForm.gender === g
-                          ? 'border-[#4A5D4E] bg-[#4A5D4E] text-[#FDFBF7]'
-                          : 'border-stone-200 bg-white text-stone-500 hover:bg-stone-50'
-                      }`}
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="pet-type" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Pet Type *</label>
+                    <select
+                      id="pet-type"
+                      value={petForm.type}
+                      onChange={(e) => setPetForm(prev => ({ ...prev, type: e.target.value }))}
+                      required
+                      className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all cursor-pointer font-medium"
                     >
-                      {g}
-                    </button>
-                  ))}
+                      <option value="Dog">Dog</option>
+                      <option value="Cat">Cat</option>
+                      <option value="Bird">Bird</option>
+                      <option value="Fish">Fish</option>
+                      <option value="Rabbit">Rabbit</option>
+                      <option value="Reptile">Reptile</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="pet-breed" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Breed</label>
+                    <input
+                      type="text"
+                      id="pet-breed"
+                      value={petForm.breed}
+                      onChange={(e) => setPetForm(prev => ({ ...prev, breed: e.target.value }))}
+                      placeholder="e.g. Beagle, Persian"
+                      className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="pet-age" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Age (Years)</label>
+                    <input
+                      type="number"
+                      id="pet-age"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={petForm.age === undefined ? '' : petForm.age}
+                      onChange={(e) => setPetForm(prev => ({ ...prev, age: e.target.value === '' ? undefined : Number(e.target.value) }))}
+                      placeholder="e.g. 3"
+                      className="w-full bg-[#F5F3EF] rounded-xl py-2.5 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Gender</span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {['male', 'female', 'unknown'].map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setPetForm(prev => ({ ...prev, gender: g as any }))}
+                        className={`py-2 px-3 text-xs font-semibold rounded-xl border text-center transition-all cursor-pointer capitalize ${
+                          petForm.gender === g
+                            ? 'border-[#4A5D4E] bg-[#4A5D4E] text-[#FDFBF7]'
+                            : 'border-stone-200 bg-white text-stone-500 hover:bg-stone-50'
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="pet-notes" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Notes / Medical Bio</label>
+                  <textarea
+                    id="pet-notes"
+                    rows={2}
+                    value={petForm.notes}
+                    onChange={(e) => setPetForm(prev => ({ ...prev, notes: e.target.value }))}
+                    placeholder="e.g. Friendly, allergic to chicken, vaccine up to date"
+                    className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all resize-none leading-relaxed"
+                  />
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1">
-                <label htmlFor="pet-notes" className="text-[9px] font-bold text-stone-400 uppercase tracking-wider">Notes / Medical Bio</label>
-                <textarea
-                  id="pet-notes"
-                  rows={2}
-                  value={petForm.notes}
-                  onChange={(e) => setPetForm(prev => ({ ...prev, notes: e.target.value }))}
-                  placeholder="e.g. Friendly, allergic to chicken, vaccine up to date"
-                  className="w-full bg-[#F5F3EF] rounded-xl py-2 px-3 text-xs text-[#1C1A17] border border-transparent focus:border-[#4A5D4E] focus:bg-white outline-none transition-all resize-none leading-relaxed"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2.5 mt-2">
+              <div className="flex justify-end gap-2.5 px-5 py-3.5 border-t border-stone-100 bg-[#FAF8F5] shrink-0">
                 <button
                   type="button"
                   onClick={handleClosePetModal}
                   disabled={isPetSaving}
-                  className="px-4 py-2 text-xs font-bold rounded-xl border border-stone-200 bg-white text-stone-500 hover:bg-stone-50 transition-colors cursor-pointer"
+                  className="px-4 py-2.5 text-xs font-bold rounded-xl border border-stone-200 bg-white text-stone-500 hover:bg-stone-50 transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isPetSaving}
-                  className="px-5 py-2 bg-[#2A3E31] hover:bg-[#1E2E24] active:scale-[0.98] disabled:opacity-75 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                  className="px-5 py-2.5 bg-[#2A3E31] hover:bg-[#1E2E24] active:scale-[0.98] disabled:opacity-75 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
                 >
                   {isPetSaving ? (
                     <>
@@ -1317,8 +1319,8 @@ export default function Profile({ onOpenAdmin }: ProfileProps) {
 
       {/* 9. CUSTOM CONFIRMATION DIALOG */}
       {isConfirmOpen && confirmConfig && (
-        <div className="fixed inset-0 z-50 bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-sm w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 animate-in fade-in zoom-in duration-200">
+        <div className="fixed inset-0 z-[3100] bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-sm w-full border border-[#F0EBE1] shadow-2xl p-6 flex flex-col gap-4 max-h-[calc(var(--vvh,100dvh)-2rem)] overflow-y-auto animate-in fade-in zoom-in duration-200">
             <div className="flex flex-col gap-1 text-center select-none">
               <h4 className="font-serif text-lg text-[#1C1A17] font-semibold">{confirmConfig.title}</h4>
               <p className="text-xs text-stone-400 font-medium leading-relaxed mt-1">{confirmConfig.message}</p>
@@ -1511,7 +1513,7 @@ function ProfileBookingHistory({ token, API_BASE }: { token: string | null; API_
                 <p className={`text-[9px] mt-0.5 font-extrabold uppercase tracking-wider ${
                   appt.status === 'confirmed' ? 'text-emerald-600' : 'text-stone-400'
                 }`}>
-                  {appt.status}
+                  {appt.status === 'payment_review' ? 'Payment needs review' : appt.status}
                 </p>
               </div>
               <button
@@ -1528,6 +1530,7 @@ function ProfileBookingHistory({ token, API_BASE }: { token: string | null; API_
           </div>
 
           <div className="border-t border-stone-100 pt-3 flex flex-wrap gap-2 justify-between items-center">
+            {appt.status === 'payment_review' && <p className="text-xs text-amber-800">Contact support with payment reference {appt.razorpayPaymentId}.</p>}
             {/* Client Medical Reports */}
             <div className="flex items-center gap-1.5">
               {appt.medicalDocument ? (
@@ -1602,7 +1605,7 @@ function ProfileBookingHistory({ token, API_BASE }: { token: string | null; API_
             </div>
           )}
 
-          {appt.mode === 'tele-consult' && appt.status !== 'cancelled' && (
+          {appt.mode === 'tele-consult' && ['confirmed', 'pending'].includes(appt.status) && (
             <CallSessionButton
               appointment={appt}
               onJoinCall={(a) => setActiveCallAppt(a)}
