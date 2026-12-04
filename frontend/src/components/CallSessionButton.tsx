@@ -16,7 +16,7 @@ export default function CallSessionButton({ appointment, onJoinCall, className }
   const [session, setSession] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [requesting, setRequesting] = useState<boolean>(false);
-  const [nowTime, setNowTime] = useState<number>(Date.now());
+  const [nowTime, setNowTime] = useState<number>(0);
 
   const targetId = appointment ? (appointment.bookingId || appointment._id) : '';
 
@@ -64,12 +64,11 @@ export default function CallSessionButton({ appointment, onJoinCall, className }
         if (res.ok) {
           const data = await res.json();
           setSession(data.session);
-        }
+        } else return;
       }
       onJoinCall(appointment);
     } catch (err) {
       console.error('Error joining call:', err);
-      onJoinCall(appointment);
     } finally {
       setRequesting(false);
     }
@@ -77,6 +76,10 @@ export default function CallSessionButton({ appointment, onJoinCall, className }
 
   if (!appointment) {
     return null;
+  }
+
+  if (appointment.status === 'pending' && session?.status !== 'ready' && session?.status !== 'ongoing') {
+    return <span className="text-xs text-stone-500">Waiting for provider acceptance</span>;
   }
 
   if (loading) {

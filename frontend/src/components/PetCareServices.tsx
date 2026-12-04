@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE } from '../lib/api';
-import { processRazorpayPayment } from '../lib/razorpay';
+import { bookAppointment } from '../lib/bookAppointment';
 
 export type ServiceType = 'All' | 'Grooming' | 'Boarding' | 'Walking' | 'Training';
 
@@ -127,16 +127,19 @@ interface PetCareServicesProps {
 export default function PetCareServices({ activeFilter, searchQuery = '', sortBy = 'rating' }: PetCareServicesProps) {
   const { user, token } = useAuth();
 
+  const getTomorrow = () => new Date(Date.now() + 86_400_000);
+  const toIsoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
   // Modal States
   const [selectedProvider, setSelectedProvider] = useState<PetCareProvider | null>(null);
   const [bookingProvider, setBookingProvider] = useState<PetCareProvider | null>(null);
   const [bookingConfirmed, setBookingConfirmed] = useState<boolean>(false);
-  const [bookingDate, setBookingDate] = useState<string>('Tomorrow');
+  const [bookingDate, setBookingDate] = useState<string>(() => toIsoDay(getTomorrow()));
   const [bookingTime, setBookingTime] = useState<string>('10:00 AM');
   const [selectedPet, setSelectedPet] = useState<string>(user?.pets?.[0]?.name || 'My Pet');
-  const [bookingMonth, setBookingMonth] = useState(new Date().getMonth());
-  const [bookingYear, setBookingYear] = useState(new Date().getFullYear());
-  const [selectedCalendarDay, setSelectedCalendarDay] = useState<number>(new Date().getDate());
+  const [bookingMonth, setBookingMonth] = useState(() => getTomorrow().getMonth());
+  const [bookingYear, setBookingYear] = useState(() => getTomorrow().getFullYear());
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState<string>(() => toIsoDay(getTomorrow()));
 
   // Filter & Sort Logic
   let filteredServices = PET_CARE_SERVICES.filter(service => {
@@ -185,76 +188,24 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
     }
   };
 
-  const submitBookingToBackend = async (paymentDetails?: { razorpayPaymentId?: string; razorpayOrderId?: string; razorpaySignature?: string }) => {
-    if (!bookingProvider) return;
-    const slotId = `slot_pet_${bookingProvider.id}_${Date.now()}`;
+  const [bookingBusy, setBookingBusy] = useState(false);
+  const [bookingError, setBookingError] = useState('');
+  const submitBooking = async (payLater: boolean) => {
+    if (!bookingProvider || bookingBusy) return;
+    if (!token) return setBookingError('Sign in before booking.');
+    setBookingError('');
+    setBookingBusy(true);
     try {
-      if (token) {
-        const res = await fetch(`${API_BASE}/appointments`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            vetId: String((bookingProvider as any)._id || bookingProvider.id || `pet_svc_${bookingProvider.serviceTag.toLowerCase()}`),
-            slotId,
-            date: bookingDate,
-            time: bookingTime,
-            petName: selectedPet || 'My Pet',
-            mode: 'in-clinic',
-            type: 'pet_service',
-            fee: bookingProvider.price || 499,
-            vetName: bookingProvider.title,
-            vetSpecialisation: `${bookingProvider.serviceTag} Provider`,
-            notes: `Pet Service Request: ${bookingProvider.serviceTag} (${bookingProvider.title})`,
-            razorpayPaymentId: paymentDetails?.razorpayPaymentId || '',
-            razorpayOrderId: paymentDetails?.razorpayOrderId || '',
-            razorpaySignature: paymentDetails?.razorpaySignature || ''
-          })
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          console.warn('Pet booking API error:', data.message);
-        }
-      }
-    } catch (err) {
-      console.error('Error submitting pet service booking:', err);
-    } finally {
+      await bookAppointment(token, {
+        vetId: String(bookingProvider.id), slotId: bookingTime, date: bookingDate, time: bookingTime,
+        petName: selectedPet || 'My Pet', mode: 'in-clinic', type: 'pet_service'
+      }, payLater, bookingProvider.title, { email: user?.email, name: user?.fullName, contact: user?.phone });
       setBookingConfirmed(true);
+    } catch (err) {
+      setBookingError(err instanceof Error ? err.message : 'Unable to confirm appointment.');
+    } finally {
+      setBookingBusy(false);
     }
-  };
-
-  const handleConfirmBooking = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedPet?.trim()) return;
-    if (!bookingProvider) return;
-    // Trigger Razorpay payment first
-    processRazorpayPayment({
-      amount: bookingProvider.price,
-      receipt: `receipt_pet_${Date.now()}`,
-      name: `${bookingProvider.serviceTag} Session - ${bookingProvider.title}`,
-      description: `Booking for ${selectedPet}`,
-      prefill: {
-        name: user?.fullName || '',
-        email: user?.email || '',
-        contact: user?.phone || '',
-      },
-      onSuccess: (paymentResp: any) => {
-        submitBookingToBackend({
-          razorpayPaymentId: paymentResp?.razorpay_payment_id,
-          razorpayOrderId: paymentResp?.razorpay_order_id,
-          razorpaySignature: paymentResp?.razorpay_signature
-        });
-      },
-      onFailure: () => {
-        // On payment failure/cancel, don't confirm booking
-      }
-    });
-  };
-
-  const handlePayLater = async () => {
-    await submitBookingToBackend();
   };
 
   return (
@@ -324,6 +275,7 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
                     onClick={() => {
                       setBookingProvider(service);
                       setBookingConfirmed(false);
+                      setBookingError('');
                     }}
                     className="px-4 py-2 rounded-xl bg-[#2D4536] hover:bg-[#1E2E24] text-white font-bold text-xs transition-all cursor-pointer active:scale-95 shadow-sm shadow-[#2D4536]/20 flex items-center gap-1.5"
                   >
@@ -348,8 +300,8 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
 
       {/* ==================== PROVIDER DETAILS MODAL ==================== */}
       {selectedProvider && (
-        <div className="fixed inset-0 bg-[#1C1A17]/60 backdrop-blur-sm z-[10000] flex items-center justify-center p-4 transition-all">
-          <div className="bg-white w-full max-w-lg rounded-[28px] sm:rounded-[32px] p-5 sm:p-6 shadow-2xl flex flex-col gap-4 sm:gap-5 max-h-[85vh] overflow-y-auto scrollbar-hide animate-scaleIn select-none mb-14 sm:mb-0">
+        <div className="fixed inset-0 bg-[#1C1A17]/60 backdrop-blur-sm z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))] transition-all">
+          <div className="bg-white w-full max-w-lg rounded-t-[28px] sm:rounded-[32px] p-5 sm:p-6 shadow-2xl flex flex-col gap-4 sm:gap-5 max-h-[calc(var(--vvh,100dvh)-1rem)] overflow-y-auto scrollbar-hide animate-scaleIn select-none">
             {/* Header */}
             <div className="flex justify-between items-start border-b border-[#F0EBE1] pb-4">
               <div className="flex items-center gap-3">
@@ -425,6 +377,7 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
                   setBookingProvider(selectedProvider);
                   setSelectedProvider(null);
                   setBookingConfirmed(false);
+                  setBookingError('');
                 }}
                 className="py-3 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-bold rounded-2xl text-xs flex items-center justify-center gap-2 transition-all cursor-pointer text-center shadow-md shadow-[#2D4536]/15"
               >
@@ -437,8 +390,8 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
 
       {/* ==================== BOOKING APPOINTMENT MODAL ==================== */}
       {bookingProvider && (
-        <div className="fixed inset-0 bg-[#1C1A17]/65 backdrop-blur-sm z-[10000] flex items-center justify-center p-4 transition-all">
-          <div className="bg-white w-full max-w-md rounded-[28px] sm:rounded-[32px] p-5 sm:p-6 shadow-2xl flex flex-col gap-4 sm:gap-5 max-h-[85vh] overflow-y-auto scrollbar-hide animate-scaleIn select-none mb-14 sm:mb-0">
+        <div className="fixed inset-0 bg-[#1C1A17]/65 backdrop-blur-sm z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))] transition-all">
+          <div className="bg-white w-full max-w-md rounded-t-[28px] sm:rounded-[32px] p-5 sm:p-6 shadow-2xl flex flex-col gap-4 sm:gap-5 max-h-[calc(var(--vvh,100dvh)-1rem)] overflow-y-auto scrollbar-hide animate-scaleIn select-none">
             {/* Header */}
             <div className="flex justify-between items-center border-b border-[#F0EBE1] pb-3.5">
               <div>
@@ -488,7 +441,7 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
                 </button>
               </div>
             ) : (
-              <form onSubmit={handleConfirmBooking} className="flex flex-col gap-4">
+              <form onSubmit={e => { e.preventDefault(); void submitBooking(false); }} className="flex flex-col gap-4">
                 {/* Pet Picker */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[10px] font-extrabold text-stone-400 uppercase tracking-wider">Select Pet</label>
@@ -509,6 +462,21 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
                   <div className="flex items-center justify-between">
                     <label className="text-[10px] font-extrabold text-stone-500 uppercase tracking-widest">SELECT DATE</label>
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={bookingYear === new Date().getFullYear() && bookingMonth <= new Date().getMonth()}
+                        onClick={() => {
+                          if (bookingMonth === 0) {
+                            setBookingMonth(11);
+                            setBookingYear(prev => prev - 1);
+                          } else {
+                            setBookingMonth(prev => prev - 1);
+                          }
+                        }}
+                        className="w-5 h-5 rounded-full hover:bg-stone-200 disabled:opacity-30 disabled:cursor-not-allowed text-stone-600 flex items-center justify-center transition-all cursor-pointer font-bold text-xs"
+                      >
+                        ‹
+                      </button>
                       <span className="font-serif text-xs font-bold text-[#1C1A17]">
                         {['January','February','March','April','May','June','July','August','September','October','November','December'][bookingMonth]} {bookingYear}
                       </span>
@@ -543,8 +511,10 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
                     ))}
                     {Array.from({ length: new Date(bookingYear, bookingMonth + 1, 0).getDate() }).map((_, i) => {
                       const dayNum = i + 1;
-                      const isSelected = selectedCalendarDay === dayNum;
-                      const isPast = new Date().getMonth() === bookingMonth && new Date().getFullYear() === bookingYear && dayNum < new Date().getDate();
+                      const dayIso = `${bookingYear}-${String(bookingMonth + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+                      const isSelected = selectedCalendarDay === dayIso;
+                      const now = new Date();
+                      const isPast = bookingYear < now.getFullYear() || (bookingYear === now.getFullYear() && (bookingMonth < now.getMonth() || (bookingMonth === now.getMonth() && dayNum < now.getDate())));
                       
                       return (
                         <div key={dayNum} className="flex flex-col items-center justify-center">
@@ -552,9 +522,8 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
                             type="button"
                             disabled={isPast}
                             onClick={() => {
-                              setSelectedCalendarDay(dayNum);
-                              const mName = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][bookingMonth];
-                              setBookingDate(`${mName} ${dayNum}`);
+                              setSelectedCalendarDay(dayIso);
+                              setBookingDate(dayIso);
                             }}
                             className={`w-7 h-7 rounded-full text-[11px] font-bold transition-all flex items-center justify-center ${
                               isPast 
@@ -602,6 +571,7 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
 
                 </div>
 
+                {bookingError && <p role="alert" className="text-sm text-rose-700">{bookingError}</p>}
                 {/* Price total */}
                 <div className="flex justify-between items-center bg-[#FCFAF7] border border-[#F0EBE1] rounded-2xl p-3.5 my-1">
                   <span className="text-xs font-bold text-stone-600">Total Fee</span>
@@ -610,7 +580,7 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
 
                 <div className="flex flex-col gap-2.5">
                   <button
-                    type="submit"
+                    type="submit" disabled={bookingBusy}
                     className="w-full py-3.5 bg-[#2D4536] hover:bg-[#1E2E24] text-white font-extrabold rounded-2xl text-sm transition-all shadow-md shadow-[#2D4536]/20 cursor-pointer active:scale-[0.98] flex items-center justify-center gap-2"
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" /></svg>
@@ -618,7 +588,7 @@ export default function PetCareServices({ activeFilter, searchQuery = '', sortBy
                   </button>
                   <button
                     type="button"
-                    onClick={handlePayLater}
+                    disabled={bookingBusy} onClick={() => submitBooking(true)}
                     className="w-full py-2.5 bg-white border border-[#DCD5C7] hover:bg-[#FAF8F5] text-[#1C1A17] font-bold rounded-2xl text-xs transition-all cursor-pointer active:scale-[0.98]"
                   >
                     Confirm Booking (Pay Later)

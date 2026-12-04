@@ -256,10 +256,11 @@ function VideoCallInterface({ appointment, targetApptId, onEndCall }: VideoCallI
     }
   }, [isChatOpen]);
 
-  const lastSignalTimeRef = useRef<number>(typeof Date !== 'undefined' ? Date.now() - 500 : 0);
+  const lastSignalTimeRef = useRef<number>(0);
   
   useEffect(() => {
     if (!authToken || !targetApptId) return;
+    if (!lastSignalTimeRef.current) lastSignalTimeRef.current = Date.now() - 500;
     
     const signalInterval = setInterval(async () => {
       try {
