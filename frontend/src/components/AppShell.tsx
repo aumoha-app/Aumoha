@@ -18,19 +18,49 @@ export default function AppShell({ children, backdropImage, bgColor = '#F5F2EC' 
   const { firebaseUser, loading, isNewUser } = useAuth();
   const [mounted, setMounted] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [isPwaInstalled, setIsPwaInstalled] = useState(false);
   const [popupConfig, setPopupConfig] = useState<PopupConfig | null>(null);
 
   useEffect(() => {
     setMounted(true);
     if (typeof window !== 'undefined') {
+      const checkInstalled = () => {
+        const isStandalone =
+          window.matchMedia('(display-mode: standalone)').matches ||
+          window.matchMedia('(display-mode: minimal-ui)').matches ||
+          window.matchMedia('(display-mode: fullscreen)').matches ||
+          window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+          (window.navigator as any).standalone === true ||
+          document.referrer.startsWith('android-app://') ||
+          localStorage.getItem('aumoha_pwa_installed') === 'true';
+        setIsPwaInstalled(isStandalone);
+      };
+
+      checkInstalled();
+
+      const standaloneMql = window.matchMedia('(display-mode: standalone)');
+      standaloneMql.addEventListener?.('change', checkInstalled);
+
       const handleBeforeInstallPrompt = (e: Event) => {
         e.preventDefault();
+        localStorage.removeItem('aumoha_pwa_installed');
+        setIsPwaInstalled(false);
         setDeferredPrompt(e);
       };
+
+      const handleAppInstalled = () => {
+        localStorage.setItem('aumoha_pwa_installed', 'true');
+        setIsPwaInstalled(true);
+        setDeferredPrompt(null);
+      };
+
       window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.addEventListener('appinstalled', handleAppInstalled);
 
       return () => {
+        standaloneMql.removeEventListener?.('change', checkInstalled);
         window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+        window.removeEventListener('appinstalled', handleAppInstalled);
       };
     }
   }, []);
@@ -40,6 +70,10 @@ export default function AppShell({ children, backdropImage, bgColor = '#F5F2EC' 
       deferredPrompt.prompt();
       const { outcome } = await deferredPrompt.userChoice;
       console.log(`User response to install: ${outcome}`);
+      if (outcome === 'accepted') {
+        localStorage.setItem('aumoha_pwa_installed', 'true');
+        setIsPwaInstalled(true);
+      }
       setDeferredPrompt(null);
     } else {
       setPopupConfig({
@@ -66,7 +100,7 @@ export default function AppShell({ children, backdropImage, bgColor = '#F5F2EC' 
   }
 
   return (
-    <div className="min-h-screen flex flex-col font-sans text-charcoal relative overflow-hidden" style={{ backgroundColor: bgColor }}>
+    <div className="min-h-screen flex flex-col font-sans text-charcoal relative overflow-x-hidden" style={{ backgroundColor: bgColor }}>
       {popupConfig && <PopupModal config={popupConfig} onClose={() => setPopupConfig(null)} />}
 
       {/* Full-Screen Backdrop Layer - Extended height so it covers full hero section */}
@@ -85,7 +119,7 @@ export default function AppShell({ children, backdropImage, bgColor = '#F5F2EC' 
       )}
 
       {/* GLOBAL TOP BRAND HEADER */}
-      <Header onInstallClick={handleInstallClick} />
+      <Header onInstallClick={handleInstallClick} showInstall={!isPwaInstalled} />
 
       {/* MAIN CONTENT AREA */}
       <div className="flex-grow w-full max-w-3xl md:max-w-5xl lg:max-w-6xl mx-auto px-4 sm:px-6 pt-1 sm:pt-2 pb-24 sm:pb-32 relative z-10">

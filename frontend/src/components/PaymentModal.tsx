@@ -3,6 +3,8 @@
 import React, { useState } from 'react';
 import { processRazorpayPayment } from '../lib/razorpay';
 
+type PaymentInfo = { order_id?: string; payment_id?: string; signature?: string; mode?: string };
+
 export interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -21,8 +23,8 @@ export interface PaymentModalProps {
     email?: string;
     contact?: string;
   };
-  onSuccess: (paymentInfo?: { order_id?: string; payment_id?: string; mode?: string }) => void;
-  onPayLaterSuccess?: () => void;
+  onSuccess: (paymentInfo?: PaymentInfo) => void | Promise<void>;
+  onPayLaterSuccess?: () => void | Promise<void>;
 }
 
 export default function PaymentModal({
@@ -45,49 +47,46 @@ export default function PaymentModal({
   const [selectedMethod, setSelectedMethod] = useState<'razorpay' | 'upi' | 'pay_later'>('razorpay');
   const [isProcessing, setIsProcessing] = useState(false);
 
+  const [paid, setPaid] = useState<PaymentInfo | null>(null);
+  const [error, setError] = useState('');
   if (!isOpen) return null;
 
-  const handleProceedPayment = async () => {
-    if (selectedMethod === 'pay_later') {
-      if (onPayLaterSuccess) {
-        onPayLaterSuccess();
-      } else {
-        onSuccess({ mode: 'pay_later' });
-      }
-      onClose();
-      return;
-    }
-
-    setIsProcessing(true);
+  const confirm = async (info: PaymentInfo) => {
     try {
-      await processRazorpayPayment({
-        amount,
-        receipt: `rcpt_${Date.now()}`,
-        name: title || 'Aumoha Payment',
-        description: `${doctorOrServiceName}${petName ? ` for ${petName}` : ''}`,
-        prefill: userPrefill,
-        onSuccess: (data) => {
-          setIsProcessing(false);
-          onSuccess({ order_id: data.order_id, payment_id: data.payment_id, mode: 'online' });
-          onClose();
-        },
-        onFailure: (err) => {
-          setIsProcessing(false);
-          console.error('Payment failed:', err);
-        },
-        onDismiss: () => {
-          setIsProcessing(false);
-        },
-      });
+      if (info.mode === 'pay_later' && onPayLaterSuccess) await onPayLaterSuccess();
+      else await onSuccess(info);
+      setPaid(null);
+      onClose();
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to confirm booking. Retry confirmation.');
+    } finally {
       setIsProcessing(false);
-      console.error(err);
     }
+  };
+  const handleProceedPayment = async () => {
+    if (isProcessing) return;
+    setError('');
+    setIsProcessing(true);
+    if (paid || selectedMethod === 'pay_later') return confirm(paid || { mode: 'pay_later' });
+    await processRazorpayPayment({
+      amount, receipt: `rcpt_${Date.now()}`, name: title || 'Aumoha Payment',
+      description: `${doctorOrServiceName}${petName ? ` for ${petName}` : ''}`, prefill: userPrefill,
+      onSuccess: data => {
+        const info = { ...data, mode: 'online' };
+        setPaid(info);
+        void confirm(info);
+      },
+      onFailure: err => {
+        setError(err?.description || err?.message || 'Payment failed.');
+        setIsProcessing(false);
+      },
+      onDismiss: () => setIsProcessing(false)
+    });
   };
 
   return (
-    <div className="fixed inset-0 z-[100000] bg-[#1C1A17]/65 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 transition-all duration-300 animate-fadeIn">
-      <div className="bg-[#FAF8F5] border border-[#EFEAE2] w-full max-w-lg rounded-t-[32px] sm:rounded-[32px] shadow-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[85vh]">
+    <div className="fixed inset-0 z-[100000] bg-[#1C1A17]/65 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))] transition-all duration-300 animate-fadeIn">
+      <div className="bg-[#FAF8F5] border border-[#EFEAE2] w-full max-w-lg rounded-t-[32px] sm:rounded-[32px] shadow-2xl overflow-hidden flex flex-col max-h-[calc(var(--vvh,100dvh)-1rem)] sm:max-h-[85dvh]">
         
         {/* ─── HEADER BAR ─── */}
         <div className="bg-[#2D4536] text-white px-5 sm:px-6 py-4 flex items-center justify-between shrink-0 border-b border-[#23372B]">
@@ -102,7 +101,7 @@ export default function PaymentModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={isProcessing} onClick={onClose}
             className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors font-bold text-xs cursor-pointer"
           >
             ✕
@@ -251,6 +250,7 @@ export default function PaymentModal({
 
         {/* ─── FOOTER CTA BAR ─── */}
         <div className="p-4 sm:p-5 bg-white border-t border-[#EFEAE2] flex flex-col gap-2 shrink-0">
+          {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
           <button
             type="button"
             onClick={handleProceedPayment}
@@ -265,7 +265,7 @@ export default function PaymentModal({
                 </svg>
                 Connecting Secure Gateway...
               </span>
-            ) : selectedMethod === 'pay_later' ? (
+            ) : paid ? 'Retry confirmation' : selectedMethod === 'pay_later' ? (
               <span>Confirm Booking (Pay Later) →</span>
             ) : (
               <span>Pay ₹{amount} & Complete Booking →</span>

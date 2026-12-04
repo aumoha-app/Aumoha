@@ -515,10 +515,10 @@ export default function MohallaUpdates({
 
       {/* --- START COMMUNITY ACTIVITY MODAL --- */}
       {isMounted && showActivityModal && createPortal(
-        <div className="fixed inset-0 bg-black/65 backdrop-blur-md z-[10000] flex items-center justify-center p-4 transition-all">
+        <div className="fixed inset-0 bg-black/65 backdrop-blur-md z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 pb-[max(0px,var(--kb-inset,0px))] transition-all">
           <form
             onSubmit={handleCreateActivity}
-            className="bg-white w-full max-w-lg rounded-2xl md:rounded-[32px] p-6 shadow-2xl flex flex-col gap-5 max-h-[85vh] overflow-y-auto animate-scaleIn select-none my-auto relative"
+            className="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-[32px] p-5 sm:p-6 shadow-2xl flex flex-col gap-5 max-h-[calc(var(--vvh,100dvh)-1rem)] overflow-y-auto animate-scaleIn select-none relative overscroll-contain"
           >
             {/* Header */}
             <div className="flex justify-between items-center border-b border-[#F0EBE1] pb-3.5">

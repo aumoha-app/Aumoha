@@ -61,8 +61,8 @@ export default function PopupModal({ config, onClose }: PopupModalProps) {
   const hasCancel = Boolean(config.cancelText || config.onCancel);
 
   return (
-    <div className="fixed inset-0 z-[9999] bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn select-none">
-      <div className="bg-[#FAF8F5] rounded-3xl max-w-sm w-full border border-[#E8E2D8] shadow-2xl p-6 flex flex-col gap-5 animate-scaleIn text-charcoal">
+    <div className="fixed inset-0 z-[9999] bg-[#1C1A17]/60 backdrop-blur-sm flex items-center justify-center p-4 pb-[max(1rem,var(--kb-inset,0px))] overflow-y-auto animate-fadeIn select-none">
+      <div className="bg-[#FAF8F5] rounded-3xl max-w-sm w-full border border-[#E8E2D8] shadow-2xl p-6 flex flex-col gap-5 max-h-[calc(var(--vvh,100dvh)-2rem)] overflow-y-auto animate-scaleIn text-charcoal">
         <div className="flex flex-col items-center text-center gap-3">
           <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-2xs ${typeColors[currentType]}`}>
             {typeIcons[currentType]}
