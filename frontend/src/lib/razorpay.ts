@@ -36,6 +36,7 @@ export const loadRazorpayScript = (): Promise<boolean> => {
 export interface RazorpayOptions {
   amount: number; // in Rupees (e.g. 499) or in Paise
   receipt?: string;
+  appointmentOrder?: { order_id: string; key_id: string; currency: string; amount: number; timeout?: number };
   name?: string;
   description?: string;
   notes?: Record<string, string>;
@@ -44,7 +45,7 @@ export interface RazorpayOptions {
     email?: string;
     contact?: string;
   };
-  onSuccess: (paymentData: { order_id: string; payment_id: string }) => void;
+  onSuccess: (paymentData: { order_id: string; payment_id: string; signature: string }) => void;
   onFailure?: (error: any) => void;
   onDismiss?: () => void;
 }
@@ -62,26 +63,29 @@ export const processRazorpayPayment = async (options: RazorpayOptions): Promise<
 
   try {
     // 1. Call backend to create Razorpay Order
-    const res = await fetch(`${API_BASE}/create-order`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        amount: options.amount,
-        currency: 'INR',
-        receipt: options.receipt,
-        notes: options.notes,
-      }),
-    });
+    const orderData = options.appointmentOrder || await (async () => {
+      const res = await fetch(`${API_BASE}/create-order`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: options.amount,
+          currency: 'INR',
+          receipt: options.receipt,
+          notes: options.notes,
+        }),
+      });
 
-    const orderData = await res.json();
+      const orderData = await res.json();
 
-    if (!res.ok || orderData.status !== 'success') {
-      throw new Error(orderData.message || 'Failed to create payment order');
-    }
+      if (!res.ok || orderData.status !== 'success') {
+        throw new Error(orderData.message || 'Failed to create payment order');
+      }
+      return orderData;
+    })();
 
-    const razorpayKey = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || orderData.key_id || 'rzp_test_TKxpLxhMCofQDL';
+    const razorpayKey = orderData.key_id || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || 'rzp_test_TKxpLxhMCofQDL';
 
     const logoUrl = typeof window !== 'undefined' ? `${window.location.origin}/logo.png` : '/logo.png';
 
@@ -94,6 +98,7 @@ export const processRazorpayPayment = async (options: RazorpayOptions): Promise<
       description: options.description || 'Payment for Aumoha Order',
       image: logoUrl,
       order_id: orderData.order_id,
+      ...(options.appointmentOrder ? { timeout: options.appointmentOrder.timeout || 600, retry: { enabled: false } } : {}),
       prefill: {
         name: options.prefill?.name || '',
         email: options.prefill?.email || '',
@@ -108,6 +113,12 @@ export const processRazorpayPayment = async (options: RazorpayOptions): Promise<
         razorpay_order_id: string;
         razorpay_signature: string;
       }) => {
+        const proof = { order_id: response.razorpay_order_id, payment_id: response.razorpay_payment_id, signature: response.razorpay_signature };
+        if (options.appointmentOrder) {
+          // The authenticated appointment endpoint verifies this proof against the saved order.
+          options.onSuccess(proof);
+          return;
+        }
         try {
           // 3. Verify payment signature on backend
           const verifyRes = await fetch(`${API_BASE}/verify-payment`, {
@@ -125,10 +136,7 @@ export const processRazorpayPayment = async (options: RazorpayOptions): Promise<
           const verifyData = await verifyRes.json();
 
           if (verifyRes.ok && verifyData.status === 'success') {
-            options.onSuccess({
-              order_id: response.razorpay_order_id,
-              payment_id: response.razorpay_payment_id,
-            });
+            options.onSuccess(proof);
           } else {
             const errMsg = verifyData.message || 'Payment signature verification failed.';
             console.warn(errMsg);

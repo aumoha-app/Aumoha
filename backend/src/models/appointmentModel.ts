@@ -13,12 +13,19 @@ export interface IAppointment extends Document {
   type: 'vet' | 'expert' | 'pet_service';
   petName: string;
   petId?: string;
-  status: 'confirmed' | 'pending' | 'cancelled' | 'completed';
+  status: 'awaiting_payment' | 'expired' | 'payment_review' | 'confirmed' | 'pending' | 'cancelled' | 'completed';
   notes?: string;
   medicalDocument?: string; // base64 or URL
   prescription?: string;      // base64 or URL or text
   prescriptionNotes?: string; // doctor notes
   bookingId: string;
+  slotId?: string;
+  activeSlotKey?: string;
+  checkoutSlotKey?: string;
+  attemptKey?: string;
+  holdUntil?: Date;
+  hiddenFrom?: string[];
+  paymentMethod?: 'online' | 'pay_later';
   razorpayPaymentId?: string;
   razorpayOrderId?: string;
   razorpaySignature?: string;
@@ -31,7 +38,7 @@ export interface IAppointment extends Document {
 
 const AppointmentSchema = new Schema(
   {
-    _id: { type: Schema.Types.Mixed },
+    _id: { type: Schema.Types.Mixed, default: () => new mongoose.Types.ObjectId().toString() },
     userEmail: { type: String, required: true, lowercase: true, trim: true },
     vetId: { type: String, required: true },
     vetName: { type: String, required: true },
@@ -44,12 +51,24 @@ const AppointmentSchema = new Schema(
     type: { type: String, enum: ['vet', 'expert', 'pet_service'], default: 'vet' },
     petName: { type: String, required: true },
     petId: { type: String, default: '' },
-    status: { type: String, enum: ['confirmed', 'pending', 'cancelled', 'completed'], default: 'confirmed' },
+    status: { type: String, enum: ['confirmed', 'pending', 'cancelled', 'completed', 'awaiting_payment', 'expired', 'payment_review'], default: 'confirmed' },
     notes: { type: String, default: '' },
     medicalDocument: { type: String, default: '' },
     prescription: { type: String, default: '' },
     prescriptionNotes: { type: String, default: '' },
     bookingId: { type: String, required: true, unique: true },
+    slotId: String,
+    activeSlotKey: String,
+    checkoutSlotKey: String,
+    attemptKey: String,
+    holdUntil: Date,
+    hiddenFrom: [String],
+    providerEmail: String,
+    notices: { type: [{
+      event: String, to: String, provider: Boolean, date: String, time: String, status: String,
+      nextAttemptAt: Date
+    }], default: undefined },
+    paymentMethod: { type: String, enum: ['online', 'pay_later'] },
     razorpayPaymentId: { type: String, default: '' },
     razorpayOrderId: { type: String, default: '' },
     razorpaySignature: { type: String, default: '' },
@@ -61,6 +80,14 @@ const AppointmentSchema = new Schema(
     timestamps: true
   }
 );
+
+// Empty legacy payment references and appointments without a slot key are excluded.
+for (const field of ['attemptKey', 'activeSlotKey', 'razorpayOrderId', 'razorpayPaymentId']) {
+  const partialFilterExpression = field.startsWith('razorpay')
+    ? { paymentMethod: 'online', [field]: { $gt: '' } }
+    : { [field]: { $gt: '' } };
+  AppointmentSchema.index({ [field]: 1 }, { unique: true, partialFilterExpression });
+}
 
 export default mongoose.models.Appointment || mongoose.model<IAppointment>('Appointment', AppointmentSchema);
 

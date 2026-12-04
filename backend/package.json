@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "nodemon src/index.ts",
     "build": "tsc",
+    "test:booking": "node --require ts-node/register/transpile-only --test test/booking.test.cjs",
     "start": "node dist/index.js"
   },
   "dependencies": {
